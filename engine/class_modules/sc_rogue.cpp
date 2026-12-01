@@ -66,12 +66,14 @@ struct rogue_t final : public parse_player_effects_t
   void init_base_stats() override;
   void create_buffs() override;
   void init_spells() override;
+  void create_actions() override;
 
   action_t* create_action( util::string_view name, util::string_view options_str ) override;
   void init_action_list() override;
 
   void parse_action_effects( action_t* );
   void trigger_hack_and_slash( const action_t*, const action_state_t* );
+  void trigger_blade_flurry( const action_t*, const action_state_t* );
   void trigger_poison( const action_t*, const action_state_t* );
   action_t* create_poison( util::string_view option, std::string_view name );
 
@@ -89,6 +91,7 @@ struct rogue_t final : public parse_player_effects_t
     action_t* main_hand_poison = nullptr;
     action_t* off_hand_poison  = nullptr;
     action_t* hack_and_slash   = nullptr;
+    action_t* blade_flurry     = nullptr;
   } active;
 
   struct cooldowns_t
@@ -221,9 +224,11 @@ struct rogue_t final : public parse_player_effects_t
 
   struct buffs_t
   {
-    buff_t* slice_and_dice = nullptr;
-    buff_t* stealth        = nullptr;
-    buff_t* poised         = nullptr;
+    buff_t* slice_and_dice  = nullptr;
+    buff_t* stealth         = nullptr;
+    buff_t* poised          = nullptr;
+    buff_t* blade_flurry    = nullptr;
+    buff_t* adrenaline_rush = nullptr;
   } buff;
 
   struct
@@ -364,6 +369,10 @@ struct rogue_action_t : public parse_action_effects_t<Base>
       p()->trigger_hack_and_slash( this, s );
       p()->trigger_poison( this, s );
     }
+
+    if ( s->result_type == result_amount_type::DMG_DIRECT && s->result_amount > 0 &&
+         this->get_school() == SCHOOL_PHYSICAL )
+      p()->trigger_blade_flurry( this, s );
   }
 
   // A flagged ability that misses costs only part of its energy.
@@ -653,6 +662,75 @@ struct shank_t : public rogue_attack_t
   }
 };
 
+// Blade Flurry ============================================================
+
+// 15 s of faster melee swings (the buff's aura), and each landed hit also strikes a second
+// target; see trigger_blade_flurry.
+struct blade_flurry_t : public rogue_spell_t
+{
+  blade_flurry_t( rogue_t* player, util::string_view options_str )
+    : rogue_spell_t( "blade_flurry", player, player->talent.blade_flurry )
+  {
+    parse_options( options_str );
+    harmful = false;
+  }
+
+  void execute() override
+  {
+    rogue_spell_t::execute();
+
+    p()->buff.blade_flurry->trigger();
+  }
+};
+
+// The copy on the second target: the hit's final damage again, with no roll, multiplier or
+// armor of its own. 2026-12-01 -- 655 copies (spell 1230700, not in SimC's data) in Betty's
+// logs, always on another mob: copy over original has median 1.00, quartiles 0.98-1.01. Her
+// mobs had similar armor, so whether the second target's armor applies is untested.
+struct blade_flurry_attack_t : public rogue_attack_t
+{
+  blade_flurry_attack_t( rogue_t* player ) : rogue_attack_t( "blade_flurry_attack", player, spell_data_t::nil() )
+  {
+    background    = true;
+    callbacks     = false;
+    ignores_armor = true;
+    school        = SCHOOL_PHYSICAL;
+    trigger_gcd   = 0_ms;
+
+    may_miss = may_dodge = may_parry = may_block = may_glance = may_crit = false;
+  }
+
+  double composite_da_multiplier( const action_state_t* ) const override
+  {
+    return 1.0;
+  }
+
+  double composite_target_multiplier( player_t* ) const override
+  {
+    return 1.0;
+  }
+};
+
+// Adrenaline Rush =========================================================
+
+// 15 s of doubled energy regeneration (the buff's aura).
+struct adrenaline_rush_t : public rogue_spell_t
+{
+  adrenaline_rush_t( rogue_t* player, util::string_view options_str )
+    : rogue_spell_t( "adrenaline_rush", player, player->talent.adrenaline_rush )
+  {
+    parse_options( options_str );
+    harmful = false;
+  }
+
+  void execute() override
+  {
+    rogue_spell_t::execute();
+
+    p()->buff.adrenaline_rush->trigger();
+  }
+};
+
 // The armor the strongest Sunder Armor on the target (the raid debuff or a warrior's) takes off now.
 double sunder_armor_reduction( const player_t* target )
 {
@@ -794,6 +872,13 @@ void rogue_t::create_buffs()
   // Out of combat at full energy, so every fight starts with it.
   buff.poised = make_buff( this, "poised", spell.poised );
   register_precombat_begin( buff.poised );
+
+  // Their actions own the cooldowns; the buffs would otherwise copy them from the spell.
+  buff.blade_flurry = make_buff( this, "blade_flurry", talent.blade_flurry )->set_cooldown( 0_ms );
+  parse_effects( buff.blade_flurry );
+
+  buff.adrenaline_rush = make_buff( this, "adrenaline_rush", talent.adrenaline_rush )->set_cooldown( 0_ms );
+  parse_effects( buff.adrenaline_rush );
 
   cooldown.hack_and_slash_icd = get_cooldown( "hack_and_slash_icd" );
 
@@ -993,7 +1078,21 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
   if ( name == "expose_armor" )
     return new expose_armor_t( this, options_str );
 
+  // cooldowns
+  if ( name == "blade_flurry" )
+    return new blade_flurry_t( this, options_str );
+  if ( name == "adrenaline_rush" )
+    return new adrenaline_rush_t( this, options_str );
+
   return parse_player_effects_t::create_action( name, options_str );
+}
+
+void rogue_t::create_actions()
+{
+  parse_player_effects_t::create_actions();
+
+  if ( talent.blade_flurry.ok() )
+    active.blade_flurry = new blade_flurry_attack_t( this );
 }
 
 void rogue_t::init_action_list()
@@ -1028,6 +1127,24 @@ void rogue_t::trigger_hack_and_slash( const action_t* a, const action_state_t* s
 
   cooldown.hack_and_slash_icd->start( talent.hack_and_slash->internal_cooldown() );
   active.hack_and_slash->execute_on_target( s->target );
+}
+
+// Blade Flurry copies each landed physical hit (white swings, Hack and Slash and abilities,
+// Eviscerate included) onto one other target. Not bleeds, poisons or weapon procs: none of
+// those had a copy in the logs.
+void rogue_t::trigger_blade_flurry( const action_t* a, const action_state_t* s )
+{
+  if ( !active.blade_flurry || a == active.blade_flurry || !buff.blade_flurry->check() )
+    return;
+
+  for ( player_t* t : sim->target_non_sleeping_list )
+  {
+    if ( t == s->target )
+      continue;
+    active.blade_flurry->base_dd_min = active.blade_flurry->base_dd_max = s->result_amount;
+    active.blade_flurry->execute_on_target( t );
+    return;
+  }
 }
 
 // Each landed hit has a 20% chance to proc its weapon's poison (19.6% and 20.2% of
