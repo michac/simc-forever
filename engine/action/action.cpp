@@ -1450,8 +1450,9 @@ double action_t::calculate_tick_amount( action_state_t* state, double dot_multip
 
   double init_tick_amount = amount;
 
+  // Forever truncates damage.
   if ( !sim->average_range )
-    amount = floor( amount + rng().real() );
+    amount = std::floor( amount );
 
   // Record raw amount to state
   state->result_raw = amount;
@@ -1597,8 +1598,9 @@ double action_t::calculate_direct_amount( action_state_t* state ) const
     amount *= sim->averaged_range( min_glance, max_glance );  // 0.75 against +3 targets.
   }
 
+  // Forever truncates damage.
   if ( !sim->average_range )
-    amount = floor( amount + rng().real() );
+    amount = std::floor( amount );
 
   if ( amount < 0 )
   {
