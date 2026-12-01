@@ -243,6 +243,7 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t instant_poison;
     spell_ranks_t ambush;
     spell_ranks_t expose_armor;
+    spell_ranks_t cheap_shot;
   } rank;
 };
 
@@ -650,6 +651,18 @@ struct garrote_t : public rogue_attack_t
   }
 };
 
+// Opener: needs stealth, not position. No damage: a 4 s stun and 2 combo points, from the spell
+// data. It can't be dodged or parried (No Active Defense). 2026-12-01 -- 172 casts in Betty's
+// logs, none missed outright (one evade, two immune), and it cost 40 with Poised.
+struct cheap_shot_t : public rogue_attack_t
+{
+  cheap_shot_t( rogue_t* player, util::string_view options_str )
+    : rogue_attack_t( "cheap_shot", player, option_rank_spell( player->rank.cheap_shot, options_str ) )
+  {
+    parse_options( options_str );
+  }
+};
+
 // Forever: an off-hand strike that gives energy back (more with Flash of Steel).
 struct shank_t : public rogue_attack_t
 {
@@ -972,6 +985,8 @@ void rogue_t::init_spells()
       spell_container_t().set_spell( 11269 ),
   };
 
+  rank.cheap_shot = { this, spell_container_t().set_spell( 1833 ) };
+
   rank.shank = { this, spell_container_t().set_spell( 1329283 ), spell_container_t().set_spell( 1329549 ) };
 
   rank.instant_poison = {
@@ -1073,6 +1088,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new garrote_t( this, options_str );
   if ( name == "ambush" )
     return new ambush_t( this, options_str );
+  if ( name == "cheap_shot" )
+    return new cheap_shot_t( this, options_str );
   if ( name == "shank" )
     return new shank_t( this, options_str );
   if ( name == "expose_armor" )
