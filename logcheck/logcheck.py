@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Check SimC's per-ability damage against a WoW: Forever combat log.
+
+For each weapon setup seen in the log, builds a SimC profile from CombatRecorder's
+stat snapshot for that setup, runs SimC, and compares the range and average of each
+ability's damage before armor with what the log recorded.
+
+    python3 -I logcheck/logcheck.py --log WoWCombatLog-....txt \\
+        --recorder .../SavedVariables/CombatRecorder.lua --player Betty
+
+See logcheck/README.md.
+"""
+
+import argparse
+import collections
+import csv
+import datetime as dt
+import json
+import math
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+# Log abilities SimC has an action for: log spell name -> SimC action name.
+SIM_ACTIONS = {
+    "Sinister Strike": "sinister_strike",
+    "Eviscerate": "eviscerate",
+    "Backstab": "backstab",
+}
+FINISHERS = {"Eviscerate"}
+OFF_HAND_SHEET_FACTOR = 0.5   # the character sheet halves off-hand damage (checked with Black Menace)
+
+
+# --- SavedVariables ------------------------------------------------------------------
+
+LUA_TOKEN = re.compile(r'''
+    (?P<ws>\s+|--[^\n]*)
+  | (?P<str>"(?:\\.|[^"\\])*")
+  | (?P<num>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)
+  | (?P<word>[A-Za-z_]\w*)
+  | (?P<sym>[{}\[\]=,;])
+''', re.X | re.S)
+
+LUA_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "'": "'", "\\": "\\"}
+
+
+def lua_string(s):
+    def esc(m):
+        c = m.group(1)
+        if c.isdigit():
+            return chr(int(c))
+        return LUA_ESCAPES.get(c, c)
+    return re.sub(r'\\(\d{1,3}|.)', esc, s[1:-1], flags=re.S)
+
+
+def parse_saved_variables(text):
+    """Parses `Name = {...}` assignments of a SavedVariables file into a dict."""
+    tokens = [(m.lastgroup, m.group()) for m in LUA_TOKEN.finditer(text) if m.lastgroup != "ws"]
+    pos = 0
+
+    def value():
+        nonlocal pos
+        kind, tok = tokens[pos]
+        pos += 1
+        if kind == "str":
+            return lua_string(tok)
+        if kind == "num":
+            return float(tok) if re.search(r'[.eE]', tok) else int(tok)
+        if kind == "word":
+            return {"true": True, "false": False, "nil": None}[tok]
+        if tok == "{":
+            return table()
+        raise ValueError(f"unexpected {tok!r}")
+
+    def table():
+        nonlocal pos
+        out, n = {}, 0
+        while tokens[pos][1] != "}":
+            if tokens[pos][1] == "[":
+                pos += 1
+                key = value()
+                pos += 2          # "]" "="
+                out[key] = value()
+            else:
+                n += 1
+                out[n] = value()
+            if tokens[pos][1] in (",", ";"):
+                pos += 1
+        pos += 1
+        if out and all(isinstance(k, int) for k in out) and sorted(out) == list(range(1, len(out) + 1)):
+            return [out[i] for i in range(1, len(out) + 1)]
+        return out
+
+    result = {}
+    while pos < len(tokens):
+        name = tokens[pos][1]
+        pos += 2                  # name "="
+        result[name] = value()
+    return result
+
+
+def load_recorder(path, player):
+    db = parse_saved_variables(pathlib.Path(path).read_text(encoding="utf-8"))["CombatRecorderDB"]
+    for key, char in db["characters"].items():
+        if key.split("-")[0] == player:
+            return char.get("snapshots", []), char.get("profiles", [])
+    raise SystemExit(f"no CombatRecorder data for {player!r}; have {list(db['characters'])}")
+
+
+# --- Combat log ----------------------------------------------------------------------
+
+def log_time(stamp):
+    """'12/1/2026 11:27:14.560-7' -> naive local datetime."""
+    date, clock = stamp.split()
+    clock = re.sub(r'[-+]\d+$', '', clock)
+    return dt.datetime.strptime(f"{date} {clock}", "%m/%d/%Y %H:%M:%S.%f")
+
+
+def read_log(path, player):
+    """Returns (casts, hits, player_lines) for one player.
+
+    player_lines: (time, logged attack power) from lines whose advanced block describes
+    the player; the logged value changes with the main-hand weapon and attack power, so
+    it identifies the setup in effect.
+    """
+    casts, hits, player_lines = [], [], []
+    me, setup = None, None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if "  " not in line:
+                continue
+            stamp, rest = line.rstrip("\n").split("  ", 1)
+            fields = next(csv.reader([rest]))
+            if len(fields) < 9 or not fields[2].split("-")[0] == player:
+                continue
+            me = me or fields[1]
+            event = fields[0]
+            t = log_time(stamp)
+            info = 9 if event.startswith("SWING") else 12
+            if len(fields) > info + 18 and fields[info] == me:
+                setup = int(fields[info + 4])
+                player_lines.append((t, setup))
+            if event == "SPELL_CAST_SUCCESS":
+                power = fields[info + 11].split("|")
+                cp = int(power[1]) if len(power) > 1 else 0
+                casts.append({"t": t, "name": fields[10], "setup": setup, "cp": cp})
+            elif event in ("SPELL_DAMAGE", "SWING_DAMAGE", "SPELL_PERIODIC_DAMAGE"):
+                d = info + 19
+                hits.append({
+                    "t": t, "setup": setup,
+                    "name": "melee" if event == "SWING_DAMAGE" else fields[10],
+                    "spell_id": None if event == "SWING_DAMAGE" else int(fields[9]),
+                    "tick": event == "SPELL_PERIODIC_DAMAGE",
+                    "base": int(fields[d + 1]),
+                    "crit": fields[d + 7] == "1",
+                    "glancing": fields[d + 8] == "1",
+                    # On spell damage the advanced block describes the target.
+                    "mob_level": int(fields[info + 18]) if event != "SWING_DAMAGE" else None,
+                })
+    # A finisher's damage gets the combo points of its cast (same spell, within 1 s before).
+    for h in hits:
+        if h["name"] in FINISHERS:
+            prior = [c for c in casts if c["name"] == h["name"] and dt.timedelta(0) <= h["t"] - c["t"] <= dt.timedelta(seconds=1)]
+            h["cp"] = prior[-1]["cp"] if prior else None
+    return casts, hits, player_lines
+
+
+# --- Setups --------------------------------------------------------------------------
+
+def snapshot_for_setups(snapshots, player_lines):
+    """Maps each logged setup value to the latest snapshot taken while it was worn:
+    the first player line within 2 minutes after the snapshot says which setup that was."""
+    found = {}
+    for snap in snapshots:
+        t = dt.datetime.strptime(snap["when"], "%Y-%m-%d %H:%M:%S")
+        after = [v for (lt, v) in player_lines if t <= lt <= t + dt.timedelta(minutes=2)]
+        if after:
+            found[after[0]] = snap
+    return found
+
+
+def weapon_option(snap, slot, weapons):
+    item = snap["mainHand" if slot == "mh" else "offHand"]
+    if not item:
+        return None
+    spec = weapons.get(str(item))
+    if not spec:
+        raise SystemExit(f"item {item} isn't in logcheck/weapons.json; add its type and speed from the tooltip")
+    kind, speed = spec["type"], spec["speed"]
+    ap = snap["apBase"] + snap["apPos"] - snap["apNeg"]
+    lo, hi = snap[slot + "Min"], snap[slot + "Max"]
+    if slot == "oh":
+        lo, hi = lo / OFF_HAND_SHEET_FACTOR, hi / OFF_HAND_SHEET_FACTOR
+    own_lo, own_hi = lo - ap * speed / 14, hi - ap * speed / 14
+    return f"{kind}_{speed:.2f}speed_{own_lo:.2f}min_{own_hi:.2f}max"
+
+
+# --- SimC ----------------------------------------------------------------------------
+
+def profile_text(name, snap, race, weapons, apl, gear_ap, mob_level, extra=""):
+    lines = [
+        f'rogue="{name}"', f"level={snap['level']}", f"race={race}", "spec=unknown",
+        f"talents={snap['talents']}",
+        f"main_hand=mh,weapon={weapon_option(snap, 'mh', weapons)}",
+    ]
+    oh = weapon_option(snap, "oh", weapons)
+    if oh:
+        lines.append(f"off_hand=oh,weapon={oh}")
+    lines += [
+        f"gear_attack_power={gear_ap}", "position=back", f"actions={apl}",
+        "enemy=Target", f"level={mob_level}",
+        "optimal_raid=0", "average_range=0", "deterministic=1",
+        extra,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def run_simc(simc, text, tmp, tag, args):
+    prof = pathlib.Path(tmp) / f"{tag}.simc"
+    prof.write_text(text)
+    out = pathlib.Path(tmp) / f"{tag}.json"
+    run = subprocess.run([simc, str(prof), f"json2={out}", *args], capture_output=True, text=True)
+    if run.returncode != 0 or not out.exists():
+        raise SystemExit(f"simc failed for {tag}:\n{run.stdout[-2000:]}{run.stderr[-2000:]}")
+    return json.loads(out.read_text()), run.stdout
+
+
+def probe(simc, snap, race, weapons, mob_level, tmp):
+    """Runs one debug iteration and returns (SimC's attack power before gear_attack_power,
+    the fraction of physical damage the target's armor lets through).
+
+    SimC can't give an enemy zero armor (its armor comes from its level), so damage is
+    compared before armor by dividing SimC's results by this fraction. Armor is a single
+    multiplier on the rounded amount, so that's exact."""
+    text = profile_text("Probe", snap, race, weapons, "auto_attack/sinister_strike", 0, mob_level)
+    debug = pathlib.Path(tmp) / "probe.txt"
+    run_simc(simc, text, tmp, "probe", ["iterations=1", "threads=1", "debug=1", f"output={debug}"])
+    text = debug.read_text()
+    ap = re.search(r"weapon damage for Action .*? ap=(\d+(?:\.\d+)?)", text)
+    armor = re.search(r"reduced by ([\d.]+)% from armor", text)
+    if not ap or not armor:
+        raise SystemExit(f"couldn't read attack power and armor from SimC's debug output ({debug})")
+    return float(ap.group(1)), 1 - float(armor.group(1)) / 100
+
+
+def sim_results(data, armor_factor):
+    """{action name: {result: (min, max, mean, count), "id": spell id}} for direct damage,
+    before armor."""
+    out = {}
+
+    def walk(stats):
+        for s in stats:
+            res = {}
+            for kind, v in s.get("direct_results", {}).items():
+                a = v.get("actual_amount", {})
+                if a.get("max"):
+                    res[kind] = (a["min"] / armor_factor, a["max"] / armor_factor,
+                                 a["mean"] / armor_factor, v.get("count", {}).get("sum", 0))
+            if res:
+                res["id"] = s.get("id")
+                out[s["name"]] = res
+            walk(s.get("children", []))
+    walk(data["sim"]["players"][0]["stats"])
+    return out
+
+
+# --- Comparison ----------------------------------------------------------------------
+
+def compare(values, sim):
+    """values: logged damage before armor. sim: (min, max, mean, n) of SimC's non-crit hits."""
+    lo, hi, mean, _ = sim
+    below = sum(v < math.floor(lo) for v in values)      # both sides round to whole damage
+    above = sum(v > math.ceil(hi) for v in values)
+    n = len(values)
+    log_mean = sum(values) / n
+    sd = (hi - lo) / math.sqrt(12) or 1          # a uniform roll's spread
+    z = (log_mean - mean) / (sd / math.sqrt(n))
+    ok = below == 0 and above == 0 and abs(z) <= 3
+    return {
+        "n": n, "log": (min(values), max(values), log_mean), "sim": (lo, hi, mean),
+        "below": below, "above": above, "z": z, "ok": ok,
+    }
+
+
+def fmt(row, label):
+    lmin, lmax, lmean = row["log"]
+    smin, smax, smean = row["sim"]
+    flags = []
+    if row["below"]:
+        flags.append(f"{row['below']} below")
+    if row["above"]:
+        flags.append(f"{row['above']} above")
+    if abs(row["z"]) > 3:
+        flags.append(f"average off by {row['z']:+.1f} SE")
+    verdict = "ok   " if row["ok"] else "CHECK"
+    return (f"  {verdict} {label:<22} n={row['n']:<4} log {lmin:>4}-{lmax:<4} avg {lmean:6.1f}   "
+            f"sim {smin:>6.1f}-{smax:<6.1f} avg {smean:6.1f}   {', '.join(flags)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--log", required=True)
+    ap.add_argument("--recorder", required=True, help="CombatRecorder.lua from SavedVariables")
+    ap.add_argument("--player", required=True, help="character name, without surname")
+    ap.add_argument("--race", default="human")
+    ap.add_argument("--simc", default=str(HERE.parent / "build" / "simc"))
+    ap.add_argument("--weapons", default=str(HERE / "weapons.json"))
+    ap.add_argument("--iterations", type=int, default=200)
+    ap.add_argument("--keep", help="write SimC profiles and output here instead of a temp dir")
+    args = ap.parse_args()
+
+    weapons = json.loads(pathlib.Path(args.weapons).read_text())
+    snapshots, _profiles = load_recorder(args.recorder, args.player)
+    casts, hits, player_lines = read_log(args.log, args.player)
+    setups = snapshot_for_setups(snapshots, player_lines)
+
+    by_setup = collections.defaultdict(list)
+    for h in hits:
+        by_setup[h["setup"]].append(h)
+
+    not_simmed = collections.Counter()
+    with tempfile.TemporaryDirectory() as tmp:
+        if args.keep:
+            tmp = args.keep
+            pathlib.Path(tmp).mkdir(parents=True, exist_ok=True)
+        for setup_value, setup_hits in sorted(by_setup.items(), key=lambda kv: -len(kv[1])):
+            snap = setups.get(setup_value)
+            if not snap:
+                print(f"\nSetup {setup_value} ({len(setup_hits)} hits): no stat snapshot taken while it was worn; skipped")
+                continue
+            ap_total = snap["apBase"] + snap["apPos"] - snap["apNeg"]
+            levels = collections.Counter(h["mob_level"] for h in setup_hits if h["mob_level"])
+            mob_level = levels.most_common(1)[0][0] if levels else snap["level"]
+            print(f"\nSetup {setup_value}: main hand {snap['mainHand']}, off hand {snap['offHand']}, "
+                  f"level {snap['level']}, attack power {ap_total}, mobs level {mob_level} "
+                  f"(snapshot {snap['when']})")
+
+            base_ap, armor_factor = probe(args.simc, snap, args.race, weapons, mob_level, tmp)
+            gear_ap = ap_total - base_ap
+            cps = sorted({h["cp"] for h in setup_hits if h["name"] in FINISHERS and h.get("cp")}) or [5]
+            sims = {}
+            for cp in cps:
+                apl = f"auto_attack/eviscerate,if=combo_points>={cp}/backstab/sinister_strike"
+                text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level)
+                data, _ = run_simc(args.simc, text, tmp, f"s{setup_value}_{cp}",
+                                   [f"iterations={args.iterations}", "max_time=300"])
+                sims[cp] = sim_results(data, armor_factor)
+
+            plain = sims[cps[0]]
+            # White hits: the log doesn't flag off-hand swings, so sort them by SimC's ranges.
+            swings = {"main_hand": [], "off_hand": [], "neither": []}
+            for h in setup_hits:
+                if h["name"] != "melee" or h["glancing"]:
+                    continue
+                for hand in ("main_hand", "off_hand"):
+                    r = plain.get(hand, {}).get("hit")
+                    if r and r[0] <= h["base"] <= r[1]:
+                        swings[hand].append(h["base"])
+                        break
+                else:
+                    swings["neither"].append(h["base"])
+            for hand in ("main_hand", "off_hand"):
+                if swings[hand] and plain.get(hand, {}).get("hit"):
+                    print(fmt(compare(swings[hand], plain[hand]["hit"]), f"white {hand.replace('_', ' ')}"))
+            if swings["neither"]:
+                print(f"  CHECK white hits in neither hand's range: {sorted(swings['neither'])}")
+
+            groups = collections.defaultdict(list)
+            for h in setup_hits:
+                if h["name"] == "melee" or h["glancing"]:
+                    continue
+                if h["name"] not in SIM_ACTIONS:
+                    not_simmed[h["name"]] += 1
+                    continue
+                key = (h["name"], h["spell_id"], h.get("cp") if h["name"] in FINISHERS else None)
+                groups[key].append(h["base"])
+            for (name, spell_id, cp), values in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][2] or 0)):
+                action = sims.get(cp or cps[0], {}).get(SIM_ACTIONS[name], {})
+                res = action.get("hit")
+                label = f"{name}" + (f" {cp} CP" if cp else "")
+                if not res:
+                    print(f"  ---   {label:<22} n={len(values):<4} SimC didn't use it in this setup")
+                elif action["id"] != spell_id:
+                    # SimC always uses the highest rank for the level; the player may not have trained it.
+                    print(f"  ---   {label:<22} n={len(values):<4} log used spell {spell_id}, SimC uses rank {action['id']}; not compared")
+                else:
+                    print(fmt(compare(values, res), label))
+
+    if not_simmed:
+        print("\nIn the log but not in SimC's rogue module: " +
+              ", ".join(f"{n} ({c})" for n, c in not_simmed.most_common()))
+    print("\nLogged damage is before armor; crits are compared at their pre-crit value. "
+          "'sim' is the range SimC produced, so 'above'/'below' means outside it.")
+
+
+if __name__ == "__main__":
+    main()
