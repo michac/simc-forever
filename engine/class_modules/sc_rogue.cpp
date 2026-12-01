@@ -25,9 +25,9 @@ static constexpr double FINISHER_AP_COEFF = 0.03;
 static constexpr double RUPTURE_DURATION_PER_CP       = 2.0;
 static constexpr double SLICE_AND_DICE_DURATION_PER_CP = 3.0;
 
-// Share of a finisher's energy still spent when it misses. TOCHECK: not measured; see
-// issues/000-unknowns.md.
-static constexpr double MISSED_FINISHER_COST = 0.2;
+// Share of the energy still spent when an ability flagged "Discount Power On Miss" misses
+// (finishers, Garrote, Ambush). TOCHECK: not measured; see issues/000-unknowns.md.
+static constexpr double MISSED_ATTACK_COST = 0.2;
 
 // Instant Poison hits harder than its spell data. 2026-12-01 -- rank 3 (33, 24% spread)
 // averages 36.5 after truncation and tops out at 41, over 317 procs at level 42, whatever the
@@ -66,7 +66,7 @@ struct rogue_t final : public parse_player_effects_t
   void parse_action_effects( action_t* );
   void trigger_hack_and_slash( const action_t*, const action_state_t* );
   void trigger_poison( const action_t*, const action_state_t* );
-  action_t* create_poison( util::string_view option );
+  action_t* create_poison( util::string_view option, std::string_view name );
 
   struct options_t
   {
@@ -237,16 +237,31 @@ rogue_td_t::rogue_td_t( player_t& target, rogue_t& p ) : actor_target_data_t( &t
 {
 }
 
-// The spell rank an action's options ask for ("backstab,rank=2"), since players skip
-// ranks they don't use; without one, the highest rank the level allows.
-int option_rank( util::string_view options_str )
+// The spell for a rank a profile asks for, since players skip ranks they don't use. A rank
+// that doesn't exist or is above the player's level is an error, not a quiet fallback.
+const spell_data_t* rank_spell( spell_ranks_t& ranks, int rank )
+{
+  const char* name = ranks.find_rank( 1 )->spell()->name_cstr();
+  if ( rank < 1 || static_cast<size_t>( rank ) > ranks.ranks.size() )
+    throw std::invalid_argument( fmt::format( "{} has ranks 1 to {}, not {}.", name, ranks.ranks.size(), rank ) );
+
+  const spell_data_t* spell = ranks.find_rank( rank )->spell();
+  if ( !spell->ok() )
+    throw std::invalid_argument(
+        fmt::format( "{} rank {} isn't usable at level {}.", name, rank, ranks.player->true_level ) );
+  return spell;
+}
+
+// The spell for an action's rank option ("backstab,rank=2"); without one, the highest rank the
+// level allows.
+const spell_data_t* option_rank_spell( spell_ranks_t& ranks, util::string_view options_str )
 {
   for ( auto opt : util::string_split<util::string_view>( options_str, "," ) )
   {
     if ( util::starts_with( opt, "rank=" ) )
-      return util::to_int( opt.substr( 5 ) );
+      return rank_spell( ranks, util::to_int( opt.substr( 5 ) ) );
   }
-  return RANK_MAX_USABLE;
+  return ranks.find_rank()->spell();
 }
 
 template <class Base>
@@ -255,7 +270,7 @@ struct rogue_action_t : public parse_action_effects_t<Base>
   template <typename... Args>
   rogue_action_t( Args&&... args ) : ab( std::forward<Args>( args )... )
   {
-    // Read by option_rank before construction; registered so parse_options accepts it.
+    // Read by option_rank_spell before construction; registered so parse_options accepts it.
     ab::add_option( opt_int( "rank", rank_option ) );
     if ( ab::data().ok() )
       p()->parse_action_effects( this );
@@ -328,16 +343,39 @@ struct rogue_action_t : public parse_action_effects_t<Base>
     return armor;
   }
 
-  // Sword and axe: a chance of an extra attack.
+  // A landed weapon hit can proc Hack and Slash and its weapon's poison.
   void impact( action_state_t* s ) override
   {
     ab::impact( s );
 
-    p()->trigger_hack_and_slash( this, s );
-    p()->trigger_poison( this, s );
+    if ( this->weapon && this->result_is_hit( s->result ) && s->result_amount > 0 )
+    {
+      p()->trigger_hack_and_slash( this, s );
+      p()->trigger_poison( this, s );
+    }
   }
 
-  // TODO: Verify if we need to put the Energy refund back here
+  // A flagged ability that misses costs only part of its energy.
+  bool discounted_miss() const
+  {
+    return this->data().flags( SX_DISCOUNT_ON_MISS ) && this->result_is_miss( this->execute_state->result );
+  }
+
+  void consume_resource() override
+  {
+    if ( !discounted_miss() )
+    {
+      ab::consume_resource();
+      return;
+    }
+
+    resource_e cr            = this->current_resource();
+    this->last_resource_cost = this->cost() * MISSED_ATTACK_COST;
+    this->player->resource_loss( cr, this->last_resource_cost, nullptr, this );
+    this->sim->print_log( "{} consumes {} {} for {} ({})", *this->player, this->last_resource_cost, cr, *this,
+                          this->player->resources.current[ cr ] );
+    this->stats->consume_resource( cr, this->last_resource_cost );
+  }
 
 protected:
   int rank_option = 0;
@@ -356,7 +394,7 @@ using rogue_spell_t  = rogue_action_t<spell_t>;
 // Instant Poison's proc.
 struct instant_poison_t : public rogue_spell_t
 {
-  instant_poison_t( rogue_t* p, const spell_data_t* s ) : rogue_spell_t( "instant_poison", p, s )
+  instant_poison_t( std::string_view name, rogue_t* p, const spell_data_t* s ) : rogue_spell_t( name, p, s )
   {
     background = proc = true;
     may_crit          = true;
@@ -387,27 +425,10 @@ struct rogue_combo_attack_t : public rogue_attack_t
 
   void consume_resource() override
   {
-    if ( this->data().flags( SX_DISCOUNT_ON_MISS ) && this->result_is_miss( execute_state->result ) )
-    {
-      resource_e cr = current_resource();
+    rogue_attack_t::consume_resource();
 
-      last_resource_cost = cost();
-
-      last_resource_cost *= MISSED_FINISHER_COST;
-
-      player->resource_loss( cr, last_resource_cost, nullptr, this );
-
-      sim->print_log( "{} consumes {} {} for {} ({})", *player, last_resource_cost, cr, *this,
-                      player->resources.current[ cr ] );
-
-      stats->consume_resource( cr, last_resource_cost );
-    }
-    else
-    {
-      rogue_attack_t::consume_resource();
-
+    if ( !discounted_miss() )
       p()->spend_combo_points( target, gain );
-    }
   }
 
 protected:
@@ -416,37 +437,32 @@ protected:
 
 // Abilities
 
-// Auto attack swings (the engine's white_swing_t, as a rogue action so Hack and Slash sees them).
-struct rogue_white_swing_t : public rogue_attack_t
+// One plain swing of a weapon. Hack and Slash's extra attack is one of these on the main hand,
+// which leaves the swing timer alone.
+struct rogue_melee_t : public rogue_attack_t
 {
-  rogue_white_swing_t( std::string_view name, weapon_t& w, action_t* parent )
-    : rogue_attack_t( name, debug_cast<rogue_t*>( parent->player ), spell_data_t::nil() )
-  {
-    background = repeating = may_glance = may_crit = may_miss = may_dodge = may_parry = allow_class_ability_procs =
-        not_a_proc = true;
-    special           = false;
-    trigger_gcd       = 0_ms;
-    school            = SCHOOL_PHYSICAL;
-    weapon            = &w;
-    weapon_multiplier = 1.0;
-    base_execute_time = w.swing_time;
-
-    player->melee_attacks[ w.slot ] = this;
-    parent->add_child( this );
-  }
-};
-
-// Hack and Slash's extra attack: one main-hand swing that leaves the swing timer alone.
-struct hack_and_slash_attack_t : public rogue_attack_t
-{
-  hack_and_slash_attack_t( rogue_t* p ) : rogue_attack_t( "hack_and_slash", p, spell_data_t::nil() )
+  rogue_melee_t( std::string_view name, rogue_t* p, weapon_t& w ) : rogue_attack_t( name, p, spell_data_t::nil() )
   {
     background = may_glance = may_crit = may_miss = may_dodge = may_parry = true;
     special           = false;
     trigger_gcd       = 0_ms;
     school            = SCHOOL_PHYSICAL;
-    weapon            = &( p->equipped_weapons[ SLOT_MAIN_HAND ] );
+    weapon            = &w;
     weapon_multiplier = 1.0;
+  }
+};
+
+// Auto attack swings (the engine's white_swing_t, as a rogue action so Hack and Slash sees them).
+struct rogue_white_swing_t : public rogue_melee_t
+{
+  rogue_white_swing_t( std::string_view name, weapon_t& w, action_t* parent )
+    : rogue_melee_t( name, debug_cast<rogue_t*>( parent->player ), w )
+  {
+    repeating = allow_class_ability_procs = not_a_proc = true;
+    base_execute_time = w.swing_time;
+
+    player->melee_attacks[ w.slot ] = this;
+    parent->add_child( this );
   }
 };
 
@@ -463,12 +479,12 @@ struct rogue_auto_attack_t : public auto_attack_t
       p->off_hand_attack = new rogue_white_swing_t( "off_hand", p->equipped_weapons[ SLOT_OFF_HAND ], this );
 
     if ( p->talent.hack_and_slash.ok() && !p->active.hack_and_slash )
-      p->active.hack_and_slash = new hack_and_slash_attack_t( p );
+      p->active.hack_and_slash = new rogue_melee_t( "hack_and_slash", p, p->equipped_weapons[ SLOT_MAIN_HAND ] );
 
     if ( !p->active.main_hand_poison )
-      p->active.main_hand_poison = p->create_poison( p->options.main_hand_poison );
+      p->active.main_hand_poison = p->create_poison( p->options.main_hand_poison, "instant_poison" );
     if ( !p->active.off_hand_poison && p->off_hand_attack )
-      p->active.off_hand_poison = p->create_poison( p->options.off_hand_poison );
+      p->active.off_hand_poison = p->create_poison( p->options.off_hand_poison, "instant_poison_off_hand" );
   }
 
   void execute() override
@@ -482,8 +498,7 @@ struct rogue_auto_attack_t : public auto_attack_t
 struct sinister_strike_t : public rogue_attack_t
 {
   sinister_strike_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "sinister_strike", player,
-                      player->rank.sinister_strike.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_attack_t( "sinister_strike", player, option_rank_spell( player->rank.sinister_strike, options_str ) )
   {
     parse_options( options_str );
   }
@@ -492,7 +507,7 @@ struct sinister_strike_t : public rogue_attack_t
 struct backstab_t : public rogue_attack_t
 {
   backstab_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "backstab", player, player->rank.backstab.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_attack_t( "backstab", player, option_rank_spell( player->rank.backstab, options_str ) )
   {
     parse_options( options_str );
   }
@@ -508,23 +523,21 @@ struct backstab_t : public rogue_attack_t
 struct ambush_t : public rogue_attack_t
 {
   ambush_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "ambush", player, player->rank.ambush.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_attack_t( "ambush", player, option_rank_spell( player->rank.ambush, options_str ) )
   {
     parse_options( options_str );
   }
 
   bool ready() override
   {
-    return player->position() == POSITION_BACK && player->equipped_weapons[ SLOT_MAIN_HAND ].type == WEAPON_DAGGER &&
-           rogue_attack_t::ready();
+    return player->position() == POSITION_BACK && rogue_attack_t::ready();
   }
 };
 
 struct eviscerate_t : public rogue_combo_attack_t
 {
   eviscerate_t( rogue_t* player, util::string_view options_str )
-    : rogue_combo_attack_t( "eviscerate", player,
-                            player->rank.eviscerate.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_combo_attack_t( "eviscerate", player, option_rank_spell( player->rank.eviscerate, options_str ) )
   {
     parse_options( options_str );
 
@@ -562,9 +575,10 @@ struct eviscerate_t : public rogue_combo_attack_t
 struct rupture_t : public rogue_combo_attack_t
 {
   rupture_t( rogue_t* player, util::string_view options_str )
-    : rogue_combo_attack_t( "rupture", player, player->rank.rupture.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_combo_attack_t( "rupture", player, option_rank_spell( player->rank.rupture, options_str ) )
   {
     parse_options( options_str );
+    dot_behavior = DOT_CLIP;  // recasting restarts the bleed, as the druid and warrior modules model Rip and Rend
 
     spell_power_mod.tick = 0.0;
   }
@@ -592,9 +606,10 @@ struct rupture_t : public rogue_combo_attack_t
 struct garrote_t : public rogue_attack_t
 {
   garrote_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "garrote", player, player->rank.garrote.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_attack_t( "garrote", player, option_rank_spell( player->rank.garrote, options_str ) )
   {
     parse_options( options_str );
+    dot_behavior = DOT_CLIP;  // recasting restarts the bleed, as the druid and warrior modules model Rip and Rend
 
     spell_power_mod.tick = 0.0;
   }
@@ -614,24 +629,18 @@ struct garrote_t : public rogue_attack_t
 struct shank_t : public rogue_attack_t
 {
   shank_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "shank", player, player->rank.shank.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_attack_t( "shank", player, option_rank_spell( player->rank.shank, options_str ) )
   {
     parse_options( options_str );
 
     weapon = &( player->equipped_weapons[ SLOT_OFF_HAND ] );
-  }
-
-  bool ready() override
-  {
-    return player->equipped_weapons[ SLOT_OFF_HAND ].type != WEAPON_NONE && rogue_attack_t::ready();
   }
 };
 
 struct slice_and_dice_t : public rogue_combo_attack_t
 {
   slice_and_dice_t( rogue_t* player, util::string_view options_str )
-    : rogue_combo_attack_t( "slice_and_dice", player,
-                            player->rank.slice_and_dice.find_rank( option_rank( options_str ) )->spell() )
+    : rogue_combo_attack_t( "slice_and_dice", player, option_rank_spell( player->rank.slice_and_dice, options_str ) )
   {
     parse_options( options_str );
     harmful = false;
@@ -913,9 +922,7 @@ void rogue_t::parse_action_effects( action_t* action )
 
 void rogue_t::trigger_hack_and_slash( const action_t* a, const action_state_t* s )
 {
-  if ( !active.hack_and_slash || !a->weapon || !a->result_is_hit( s->result ) || s->result_amount <= 0 )
-    return;
-  if ( a->weapon->type != WEAPON_SWORD && a->weapon->type != WEAPON_AXE )
+  if ( !active.hack_and_slash || ( a->weapon->type != WEAPON_SWORD && a->weapon->type != WEAPON_AXE ) )
     return;
   if ( cooldown.hack_and_slash_icd->down() || !rng().roll( talent.hack_and_slash->effectN( 3 ).percent() ) )
     return;
@@ -925,39 +932,39 @@ void rogue_t::trigger_hack_and_slash( const action_t* a, const action_state_t* s
 }
 
 // Each landed hit has a 20% chance to proc its weapon's poison (19.6% and 20.2% of
-// white and special hits in the logs).
+// white and special hits in the logs), plus 2% per point of Improved Poisons.
 void rogue_t::trigger_poison( const action_t* a, const action_state_t* s )
 {
-  if ( !a->weapon || !a->result_is_hit( s->result ) || s->result_amount <= 0 )
-    return;
-
   action_t* poison = a->weapon->slot == SLOT_OFF_HAND ? active.off_hand_poison : active.main_hand_poison;
-  if ( poison && rng().roll( spell.instant_poison_coat->proc_chance() ) )
+  if ( poison &&
+       rng().roll( spell.instant_poison_coat->proc_chance() + talent.improved_poisons->effectN( 1 ).percent() ) )
     poison->execute_on_target( s->target );
 }
 
-action_t* rogue_t::create_poison( util::string_view option )
+// A poison option: "instant_poison" for the highest rank the level allows, "instant_poison_3"
+// for rank 3. Both hands share one action when they use the same rank; otherwise the off hand's
+// is reported under its own name.
+action_t* rogue_t::create_poison( util::string_view option, std::string_view name )
 {
   if ( option.empty() || option == "none" )
     return nullptr;
 
-  int option_rank = RANK_MAX_USABLE;
-  auto name       = option;
-  auto sep  = option.rfind( '_' );
-  if ( sep != util::string_view::npos && std::isdigit( static_cast<unsigned char>( option[ sep + 1 ] ) ) )
-  {
-    option_rank = util::to_int( option.substr( sep + 1 ) );
-    name        = option.substr( 0, sep );
-  }
+  auto poison = option;
+  auto sep    = option.rfind( '_' );
+  bool ranked = sep != util::string_view::npos && sep + 1 < option.size() &&
+                std::isdigit( static_cast<unsigned char>( option[ sep + 1 ] ) );
+  if ( ranked )
+    poison = option.substr( 0, sep );
 
-  if ( name != "instant_poison" )
+  if ( poison != "instant_poison" )
     throw std::invalid_argument( fmt::format( "Unknown poison '{}'.", option ) );
 
-  const spell_data_t* spell = rank.instant_poison.find_rank( option_rank )->spell();
+  const spell_data_t* spell = ranked ? rank_spell( rank.instant_poison, util::to_int( option.substr( sep + 1 ) ) )
+                                     : rank.instant_poison.find_rank()->spell();
   for ( auto a : action_list )
-    if ( a->name_str == "instant_poison" && &a->data() == spell )
+    if ( dynamic_cast<instant_poison_t*>( a ) && &a->data() == spell )
       return a;
-  return new instant_poison_t( this, spell );
+  return new instant_poison_t( name, this, spell );
 }
 
 int rogue_t::combo_points( player_t* t ) const

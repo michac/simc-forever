@@ -34,8 +34,10 @@ hand's SimC range they fall in.
 
 - Damage only: no crit, dodge or proc rates yet, and no rotation or DPS comparison
   (play and the sim's priority list differ).
-- A logged rank the module has no spell for is reported and skipped.
-- Weapon type and speed come from `weapons.json`, keyed by item id; add new weapons
-  from their tooltip.
+- A logged rank the module has no spell for is reported and skipped, and so is a
+  finisher hit whose cast line (and so its combo points) the log doesn't show.
+- Weapon type comes from `weapons.json`, keyed by item id; add new weapons from their
+  tooltip. Speed comes from the snapshots, or from a `speed` entry there when no
+  snapshot recorded one.
 - Only abilities in `SIM_ACTIONS` are compared; everything else is listed as not in
   the module.

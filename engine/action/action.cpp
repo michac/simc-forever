@@ -1450,9 +1450,8 @@ double action_t::calculate_tick_amount( action_state_t* state, double dot_multip
 
   double init_tick_amount = amount;
 
-  // Forever truncates damage.
-  if ( !sim->average_range )
-    amount = std::floor( amount );
+  // Forever truncates damage. Ticks have no damage range, so this is exact with average_range too.
+  amount = std::floor( amount );
 
   // Record raw amount to state
   state->result_raw = amount;
@@ -1598,8 +1597,15 @@ double action_t::calculate_direct_amount( action_state_t* state ) const
     amount *= sim->averaged_range( min_glance, max_glance );  // 0.75 against +3 targets.
   }
 
-  // Forever truncates damage.
-  if ( !sim->average_range )
+  // Forever truncates damage. With average_range, an amount that has a range stands for
+  // hits spread across it, and truncating those loses half a point on average.
+  bool has_range = base_da_min( state ) != base_da_max( state ) || amount_delta_modifier( state ) > 0 ||
+                   state->result == RESULT_GLANCE ||
+                   ( weapon && weapon_multiplier > 0 &&
+                     ( weapon->min_dmg != weapon->max_dmg || weapon->ammo_min_dmg != weapon->ammo_max_dmg ) );
+  if ( sim->average_range && has_range )
+    amount -= 0.5;
+  else
     amount = std::floor( amount );
 
   if ( amount < 0 )
