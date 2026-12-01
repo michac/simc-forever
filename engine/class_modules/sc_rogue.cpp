@@ -35,6 +35,7 @@ struct rogue_t final : public parse_player_effects_t
   void init_base_stats() override;
   void create_buffs() override;
   void init_spells() override;
+  void combat_begin() override;
 
   action_t* create_action( util::string_view name, util::string_view options_str ) override;
   void init_action_list() override;
@@ -160,6 +161,7 @@ struct rogue_t final : public parse_player_effects_t
   struct buffs_t
   {
     buff_t* slice_and_dice = nullptr;
+    buff_t* stealth        = nullptr;
   } buff;
 
   struct
@@ -169,6 +171,7 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t eviscerate;
     spell_ranks_t slice_and_dice;
     spell_ranks_t rupture;
+    spell_ranks_t garrote;
   } rank;
 };
 
@@ -229,7 +232,8 @@ struct rogue_action_t : public parse_action_effects_t<Base>
   }
 
   // Forever truncates periodic damage. SimC rounds it up or down at random in proportion
-  // to the fraction: 21 five-point Rupture ticks worth 25.71 all landed as 25.
+  // to the fraction: 21 five-point Rupture ticks worth 25.71 all landed as 25, and 165
+  // Garrote ticks worth 68.96 as 68.
   double calculate_tick_amount( action_state_t* s, double dot_multiplier ) const override
   {
     double amount = this->base_ta( s ) + this->bonus_ta( s );
@@ -242,6 +246,15 @@ struct rogue_action_t : public parse_action_effects_t<Base>
     s->result_raw   = std::floor( amount );
     s->result_total = s->result_raw * dot_multiplier;
     return this->calculate_crit_damage_bonus( s );
+  }
+
+  // Attacking breaks stealth.
+  void execute() override
+  {
+    ab::execute();
+
+    if ( this->harmful )
+      p()->buff.stealth->expire();
   }
 
   // TODO: Verify if we need to put the Energy refund back here
@@ -323,6 +336,13 @@ struct rogue_auto_attack_t : public auto_attack_t
       p->melee_attacks.erase( SLOT_OFF_HAND );
     else
       p->off_hand_attack = new white_swing_t( "off_hand", p->equipped_weapons[ SLOT_OFF_HAND ], this );
+  }
+
+  void execute() override
+  {
+    auto_attack_t::execute();
+
+    debug_cast<rogue_t*>( player )->buff.stealth->expire();
   }
 };
 
@@ -414,6 +434,29 @@ struct rupture_t : public rogue_combo_attack_t
   }
 };
 
+// Opener: needs stealth and to be behind. Ticks every 3 s for 18 s, each tick base + 3% of
+// attack power. Bleed: no armor. Measured on ranks 3 and 4 at levels 40-43.
+struct garrote_t : public rogue_attack_t
+{
+  garrote_t( rogue_t* player, util::string_view options_str )
+    : rogue_attack_t( "garrote", player, player->rank.garrote.find_rank( option_rank( options_str ) )->spell() )
+  {
+    parse_options( options_str );
+
+    spell_power_mod.tick = 0.0;
+  }
+
+  double attack_tick_power_coefficient( const action_state_t* ) const override
+  {
+    return 0.03;
+  }
+
+  bool ready() override
+  {
+    return p()->buff.stealth->check() && player->position() == POSITION_BACK && rogue_attack_t::ready();
+  }
+};
+
 struct slice_and_dice_t : public rogue_combo_attack_t
 {
   slice_and_dice_t( rogue_t* player, util::string_view options_str )
@@ -467,7 +510,17 @@ void rogue_t::create_buffs()
 
   parse_effects( buff.slice_and_dice );
 
+  // Every fight starts in stealth; attacking breaks it.
+  buff.stealth = make_buff( this, "stealth", find_spell( 1784 ) );
+
   parse_player_effects_t::create_buffs();
+}
+
+void rogue_t::combat_begin()
+{
+  parse_player_effects_t::combat_begin();
+
+  buff.stealth->trigger();
 }
 
 void rogue_t::init_spells()
@@ -522,6 +575,16 @@ void rogue_t::init_spells()
       spell_container_t().set_spell( 11273 ),
       spell_container_t().set_spell( 11274 ),
       spell_container_t().set_spell( 11275 ),
+  };
+
+  rank.garrote = {
+      this,
+      spell_container_t().set_spell( 703 ),
+      spell_container_t().set_spell( 8631 ),
+      spell_container_t().set_spell( 8632 ),
+      spell_container_t().set_spell( 8633 ),
+      spell_container_t().set_spell( 11289 ),
+      spell_container_t().set_spell( 11290 ),
   };
 
   parse_all_class_passives();
@@ -609,6 +672,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new slice_and_dice_t( this, options_str );
   if ( name == "rupture" )
     return new rupture_t( this, options_str );
+  if ( name == "garrote" )
+    return new garrote_t( this, options_str );
 
   return parse_player_effects_t::create_action( name, options_str );
 }

@@ -32,6 +32,7 @@ SIM_ACTIONS = {
     "Eviscerate": "eviscerate",
     "Backstab": "backstab",
     "Rupture": "rupture",
+    "Garrote": "garrote",
 }
 FINISHERS = {"Eviscerate", "Rupture"}
 SNAPSHOT_WINDOW = 5              # seconds from a snapshot to the log line it describes
@@ -278,9 +279,10 @@ def probe(simc, snap, race, weapons, mob_level, tmp):
 
 
 def rank_for(simc, snap, race, weapons, mob_level, tmp, action, spell_id):
-    """The `rank=` option that makes SimC's action use spell_id, or None."""
+    """The `rank=` option that makes SimC's action use spell_id, or None. SimC reports an
+    action's spell id only if it ran, so it goes first (an opener needs stealth)."""
     for rank in range(1, 15):
-        text = profile_text("Rank", snap, race, weapons, f"auto_attack/{action},rank={rank}/sinister_strike", 0, mob_level)
+        text = profile_text("Rank", snap, race, weapons, f"{action},rank={rank}/auto_attack/sinister_strike", 0, mob_level)
         data, _ = run_simc(simc, text, tmp, "rank", ["iterations=1", "threads=1", "max_time=30"])
         found = [st.get("id") for st in data["sim"]["players"][0]["stats"] if st["name"] == action]
         if not found or not found[0]:
@@ -401,7 +403,7 @@ def main():
                 rank[action] = f",rank={r}" if r else ""
             sims = {}
             for cp in cps:
-                apl = (f"auto_attack/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
+                apl = (f"garrote{rank.get('garrote', '')}/auto_attack/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
                        f"/eviscerate{rank.get('eviscerate', '')},if=combo_points={cp}"
                        f"/backstab{rank.get('backstab', '')}/sinister_strike{rank.get('sinister_strike', '')}")
                 text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level)
