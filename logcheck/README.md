@@ -17,7 +17,9 @@ stat snapshots from the same session.
 1. Splits the player's hits by weapon setup, using the attack power field the log
    writes on the player's own lines (it changes with the main-hand weapon).
 2. Finds a CombatRecorder snapshot taken while each setup was worn, and builds a SimC
-   profile from it: level, talents, both weapons, attack power, and the mobs' level.
+   profile from it: level, talents, both weapons, attack power, the mobs' level, the
+   spell ranks the log used (players skip training some), and Instant Poison if it
+   procced.
 3. Runs SimC once per Eviscerate combo-point count seen in the log, with real damage
    rolls (`average_range=0`).
 4. For each ability, compares the log's damage before armor and crit (the
@@ -32,8 +34,7 @@ hand's SimC range they fall in.
 
 - Damage only: no crit, dodge or proc rates yet, and no rotation or DPS comparison
   (play and the sim's priority list differ).
-- SimC always uses the highest rank of a spell the level allows. A logged rank that
-  differs is reported and skipped.
+- A logged rank the module has no spell for is reported and skipped.
 - Weapon type and speed come from `weapons.json`, keyed by item id; add new weapons
   from their tooltip.
 - Only abilities in `SIM_ACTIONS` are compared; everything else is listed as not in

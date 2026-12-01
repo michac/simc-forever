@@ -32,6 +32,7 @@ struct rogue_t final : public parse_player_effects_t
     return RESOURCE_ENERGY;
   }
 
+  void create_options() override;
   void init_base_stats() override;
   void create_buffs() override;
   void init_spells() override;
@@ -41,6 +42,20 @@ struct rogue_t final : public parse_player_effects_t
   void init_action_list() override;
 
   void parse_action_effects( action_t* );
+  void trigger_hack_and_slash( const action_t*, const action_state_t* );
+  void trigger_poison( const action_t*, const action_state_t* );
+  action_t* create_poison( util::string_view option );
+
+  // Weapon poisons ("main_hand_poison=instant_poison_3"; without a rank, the highest the
+  // level allows), and the damage action each weapon's poison procs.
+  std::string main_hand_poison_str;
+  std::string off_hand_poison_str;
+  action_t* main_hand_poison = nullptr;
+  action_t* off_hand_poison  = nullptr;
+
+  // Hack and Slash's extra attack, and its internal cooldown.
+  action_t* hack_and_slash_attack = nullptr;
+  cooldown_t* hack_and_slash_icd  = nullptr;
 
   std::string default_potion() const override
   {
@@ -162,6 +177,7 @@ struct rogue_t final : public parse_player_effects_t
   {
     buff_t* slice_and_dice = nullptr;
     buff_t* stealth        = nullptr;
+    buff_t* poised         = nullptr;
   } buff;
 
   struct
@@ -172,6 +188,8 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t slice_and_dice;
     spell_ranks_t rupture;
     spell_ranks_t garrote;
+    spell_ranks_t shank;
+    spell_ranks_t instant_poison;
   } rank;
 };
 
@@ -231,30 +249,43 @@ struct rogue_action_t : public parse_action_effects_t<Base>
     return ab::create_expression( name );
   }
 
-  // Forever truncates periodic damage. SimC rounds it up or down at random in proportion
-  // to the fraction: 21 five-point Rupture ticks worth 25.71 all landed as 25, and 165
-  // Garrote ticks worth 68.96 as 68.
-  double calculate_tick_amount( action_state_t* s, double dot_multiplier ) const override
-  {
-    double amount = this->base_ta( s ) + this->bonus_ta( s );
-    amount += s->composite_spell_power() * this->spell_tick_power_coefficient( s );
-    amount += s->composite_attack_power() * this->attack_tick_power_coefficient( s );
-    if ( amount == 0 )
-      return 0;
-    amount *= s->composite_ta_multiplier() * s->composite_rolling_ta_multiplier();
-
-    s->result_raw   = std::floor( amount );
-    s->result_total = s->result_raw * dot_multiplier;
-    return this->calculate_crit_damage_bonus( s );
-  }
-
-  // Attacking breaks stealth.
+  // Attacking breaks stealth, and any ability uses up Poised (even Pick Pocket and Distract
+  // in the logs).
   void execute() override
   {
     ab::execute();
 
     if ( this->harmful )
       p()->buff.stealth->expire();
+    if ( !this->background )
+      p()->buff.poised->expire();
+  }
+
+  // Hack and Slash gives each weapon type its own bonus. Dagger and fist: crit.
+  double composite_crit_chance() const override
+  {
+    double c = ab::composite_crit_chance();
+    if ( this->weapon && ( this->weapon->type == WEAPON_DAGGER || this->weapon->type == WEAPON_FIST ) )
+      c += p()->talent.hack_and_slash->effectN( 1 ).percent();
+    return c;
+  }
+
+  // Mace: ignores some of the target's armor.
+  double composite_target_armor( const action_state_t* s ) const override
+  {
+    double armor = ab::composite_target_armor( s );
+    if ( this->weapon && this->weapon->type == WEAPON_MACE )
+      armor *= 1.0 - p()->talent.hack_and_slash->effectN( 2 ).percent();
+    return armor;
+  }
+
+  // Sword and axe: a chance of an extra attack.
+  void impact( action_state_t* s ) override
+  {
+    ab::impact( s );
+
+    p()->trigger_hack_and_slash( this, s );
+    p()->trigger_poison( this, s );
   }
 
   // TODO: Verify if we need to put the Energy refund back here
@@ -272,6 +303,19 @@ private:
 
 using rogue_attack_t = rogue_action_t<melee_attack_t>;
 using rogue_spell_t  = rogue_action_t<spell_t>;
+
+// Instant Poison's proc. The logs show 12% more than the spell data, for no known reason:
+// rank 3 (33, 24% spread) averages 36.5 after truncation and tops out at 41, over 317
+// procs at level 42, whatever the attack power or mob level.
+struct instant_poison_t : public rogue_spell_t
+{
+  instant_poison_t( rogue_t* p, const spell_data_t* s ) : rogue_spell_t( "instant_poison", p, s )
+  {
+    background = proc = true;
+    may_crit          = true;
+    base_multiplier *= 1.12;
+  }
+};
 
 struct rogue_combo_attack_t : public rogue_attack_t
 {
@@ -325,17 +369,59 @@ protected:
 
 // Abilities
 
+// Auto attack swings (the engine's white_swing_t, as a rogue action so Hack and Slash sees them).
+struct rogue_white_swing_t : public rogue_attack_t
+{
+  rogue_white_swing_t( std::string_view name, weapon_t& w, action_t* parent )
+    : rogue_attack_t( name, debug_cast<rogue_t*>( parent->player ), spell_data_t::nil() )
+  {
+    background = repeating = may_glance = may_crit = may_miss = may_dodge = may_parry = allow_class_ability_procs =
+        not_a_proc = true;
+    special           = false;
+    trigger_gcd       = 0_ms;
+    school            = SCHOOL_PHYSICAL;
+    weapon            = &w;
+    weapon_multiplier = 1.0;
+    base_execute_time = w.swing_time;
+
+    player->melee_attacks[ w.slot ] = this;
+    parent->add_child( this );
+  }
+};
+
+// Hack and Slash's extra attack: one main-hand swing that leaves the swing timer alone.
+struct hack_and_slash_attack_t : public rogue_attack_t
+{
+  hack_and_slash_attack_t( rogue_t* p ) : rogue_attack_t( "hack_and_slash", p, spell_data_t::nil() )
+  {
+    background = may_glance = may_crit = may_miss = may_dodge = may_parry = true;
+    special           = false;
+    trigger_gcd       = 0_ms;
+    school            = SCHOOL_PHYSICAL;
+    weapon            = &( p->equipped_weapons[ SLOT_MAIN_HAND ] );
+    weapon_multiplier = 1.0;
+  }
+};
+
 struct rogue_auto_attack_t : public auto_attack_t
 {
   rogue_auto_attack_t( rogue_t* p, util::string_view options_str ) : auto_attack_t( options_str, p )
   {
     parse_options( options_str );
 
-    p->main_hand_attack = new white_swing_t( "main_hand", p->equipped_weapons[ SLOT_MAIN_HAND ], this );
+    p->main_hand_attack = new rogue_white_swing_t( "main_hand", p->equipped_weapons[ SLOT_MAIN_HAND ], this );
     if ( p->equipped_weapons[ SLOT_OFF_HAND ].type == WEAPON_NONE )
       p->melee_attacks.erase( SLOT_OFF_HAND );
     else
-      p->off_hand_attack = new white_swing_t( "off_hand", p->equipped_weapons[ SLOT_OFF_HAND ], this );
+      p->off_hand_attack = new rogue_white_swing_t( "off_hand", p->equipped_weapons[ SLOT_OFF_HAND ], this );
+
+    if ( p->talent.hack_and_slash.ok() && !p->hack_and_slash_attack )
+      p->hack_and_slash_attack = new hack_and_slash_attack_t( p );
+
+    if ( !p->main_hand_poison )
+      p->main_hand_poison = p->create_poison( p->main_hand_poison_str );
+    if ( !p->off_hand_poison && p->off_hand_attack )
+      p->off_hand_poison = p->create_poison( p->off_hand_poison_str );
   }
 
   void execute() override
@@ -457,6 +543,23 @@ struct garrote_t : public rogue_attack_t
   }
 };
 
+// Forever: an off-hand strike that gives energy back (more with Flash of Steel).
+struct shank_t : public rogue_attack_t
+{
+  shank_t( rogue_t* player, util::string_view options_str )
+    : rogue_attack_t( "shank", player, player->rank.shank.find_rank( option_rank( options_str ) )->spell() )
+  {
+    parse_options( options_str );
+
+    weapon = &( player->equipped_weapons[ SLOT_OFF_HAND ] );
+  }
+
+  bool ready() override
+  {
+    return player->equipped_weapons[ SLOT_OFF_HAND ].type != WEAPON_NONE && rogue_attack_t::ready();
+  }
+};
+
 struct slice_and_dice_t : public rogue_combo_attack_t
 {
   slice_and_dice_t( rogue_t* player, util::string_view options_str )
@@ -479,6 +582,14 @@ struct slice_and_dice_t : public rogue_combo_attack_t
     p()->buff.slice_and_dice->trigger( get_triggered_duration( combo_points ) );
   }
 };
+
+void rogue_t::create_options()
+{
+  parse_player_effects_t::create_options();
+
+  add_option( opt_string( "main_hand_poison", main_hand_poison_str ) );
+  add_option( opt_string( "off_hand_poison", off_hand_poison_str ) );
+}
 
 void rogue_t::init_base_stats()
 {
@@ -513,6 +624,11 @@ void rogue_t::create_buffs()
   // Every fight starts in stealth; attacking breaks it.
   buff.stealth = make_buff( this, "stealth", find_spell( 1784 ) );
 
+  // Out of combat at full energy, so every fight starts with it.
+  buff.poised = make_buff( this, "poised", find_spell( 1328826 ) );
+
+  hack_and_slash_icd = get_cooldown( "hack_and_slash_icd" );
+
   parse_player_effects_t::create_buffs();
 }
 
@@ -521,6 +637,7 @@ void rogue_t::combat_begin()
   parse_player_effects_t::combat_begin();
 
   buff.stealth->trigger();
+  buff.poised->trigger();
 }
 
 void rogue_t::init_spells()
@@ -585,6 +702,18 @@ void rogue_t::init_spells()
       spell_container_t().set_spell( 8633 ),
       spell_container_t().set_spell( 11289 ),
       spell_container_t().set_spell( 11290 ),
+  };
+
+  rank.shank = { this, spell_container_t().set_spell( 1329283 ), spell_container_t().set_spell( 1329549 ) };
+
+  rank.instant_poison = {
+      this,
+      spell_container_t().set_spell( 8680 ),
+      spell_container_t().set_spell( 8685 ),
+      spell_container_t().set_spell( 8689 ),
+      spell_container_t().set_spell( 11335 ),
+      spell_container_t().set_spell( 11336 ),
+      spell_container_t().set_spell( 11337 ),
   };
 
   parse_all_class_passives();
@@ -674,6 +803,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new rupture_t( this, options_str );
   if ( name == "garrote" )
     return new garrote_t( this, options_str );
+  if ( name == "shank" )
+    return new shank_t( this, options_str );
 
   return parse_player_effects_t::create_action( name, options_str );
 }
@@ -697,7 +828,57 @@ void rogue_t::parse_action_effects( action_t* action )
   auto _a = dynamic_cast<parse_action_base_t*>( action );
   assert( _a );
 
-  // TODO: parse action-affecting rogue buffs here as they are implemented.
+  // Opener discount: 10 energy, 20 with Composure 2/2 (Garrote 30, Cheap Shot 40 in the logs).
+  _a->parse_effects( buff.poised );
+}
+
+void rogue_t::trigger_hack_and_slash( const action_t* a, const action_state_t* s )
+{
+  if ( !hack_and_slash_attack || !a->weapon || !a->result_is_hit( s->result ) || s->result_amount <= 0 )
+    return;
+  if ( a->weapon->type != WEAPON_SWORD && a->weapon->type != WEAPON_AXE )
+    return;
+  if ( hack_and_slash_icd->down() || !rng().roll( talent.hack_and_slash->effectN( 3 ).percent() ) )
+    return;
+
+  hack_and_slash_icd->start( talent.hack_and_slash->internal_cooldown() );
+  hack_and_slash_attack->execute_on_target( s->target );
+}
+
+// Each landed hit has a 20% chance to proc its weapon's poison (19.6% and 20.2% of
+// white and special hits in the logs).
+void rogue_t::trigger_poison( const action_t* a, const action_state_t* s )
+{
+  if ( !a->weapon || !a->result_is_hit( s->result ) || s->result_amount <= 0 )
+    return;
+
+  action_t* poison = a->weapon->slot == SLOT_OFF_HAND ? off_hand_poison : main_hand_poison;
+  if ( poison && rng().roll( find_spell( 8679 )->proc_chance() ) )
+    poison->execute_on_target( s->target );
+}
+
+action_t* rogue_t::create_poison( util::string_view option )
+{
+  if ( option.empty() || option == "none" )
+    return nullptr;
+
+  int option_rank = RANK_MAX_USABLE;
+  auto name       = option;
+  auto sep  = option.rfind( '_' );
+  if ( sep != util::string_view::npos && std::isdigit( static_cast<unsigned char>( option[ sep + 1 ] ) ) )
+  {
+    option_rank = util::to_int( option.substr( sep + 1 ) );
+    name        = option.substr( 0, sep );
+  }
+
+  if ( name != "instant_poison" )
+    throw std::invalid_argument( fmt::format( "Unknown poison '{}'.", option ) );
+
+  const spell_data_t* spell = rank.instant_poison.find_rank( option_rank )->spell();
+  for ( auto a : action_list )
+    if ( a->name_str == "instant_poison" && &a->data() == spell )
+      return a;
+  return new instant_poison_t( this, spell );
 }
 
 int rogue_t::combo_points( player_t* t ) const

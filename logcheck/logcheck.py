@@ -33,7 +33,13 @@ SIM_ACTIONS = {
     "Backstab": "backstab",
     "Rupture": "rupture",
     "Garrote": "garrote",
+    "Shank": "shank",
 }
+# Poisons are weapon options, not actions: log name -> rank.
+POISONS = {"Instant Poison": 1, "Instant Poison II": 2, "Instant Poison III": 3,
+           "Instant Poison IV": 4, "Instant Poison V": 5, "Instant Poison VI": 6}
+SIM_ACTIONS.update({name: "instant_poison" for name in POISONS})
+NOT_PHYSICAL = {"instant_poison"}  # no armor to divide out
 FINISHERS = {"Eviscerate", "Rupture"}
 SNAPSHOT_WINDOW = 5              # seconds from a snapshot to the log line it describes
 FINISHER_TICK_WINDOW = 22         # seconds; longer than any bleed a finisher applies
@@ -231,7 +237,7 @@ def weapon_option(snap, slot, weapons, speeds):
 
 # --- SimC ----------------------------------------------------------------------------
 
-def profile_text(name, snap, race, weapons, apl, gear_ap, mob_level, extra=""):
+def profile_text(name, snap, race, weapons, apl, gear_ap, mob_level, player_extra=""):
     weapons, speeds = weapons
     lines = [
         f'rogue="{name}"', f"level={snap['level']}", f"race={race}", "spec=unknown",
@@ -243,9 +249,9 @@ def profile_text(name, snap, race, weapons, apl, gear_ap, mob_level, extra=""):
         lines.append(f"off_hand=oh,weapon={oh}")
     lines += [
         f"gear_attack_power={gear_ap}", "position=back", f"actions={apl}",
+        player_extra,
         "enemy=Target", f"level={mob_level}",
         "optimal_raid=0", "average_range=0", "deterministic=1",
-        extra,
     ]
     return "\n".join(lines) + "\n"
 
@@ -303,9 +309,9 @@ def sim_results(data, armor_factor):
             res = {}
             for kind, v in s.get("direct_results", {}).items():
                 a = v.get("actual_amount", {})
+                f = 1 if s["name"] in NOT_PHYSICAL else armor_factor
                 if a.get("max"):
-                    res[kind] = (a["min"] / armor_factor, a["max"] / armor_factor,
-                                 a["mean"] / armor_factor, v.get("count", {}).get("sum", 0))
+                    res[kind] = (a["min"] / f, a["max"] / f, a["mean"] / f, v.get("count", {}).get("sum", 0))
             for kind, v in s.get("tick_results", {}).items():
                 a = v.get("actual_amount", {})
                 if a.get("max"):
@@ -395,18 +401,23 @@ def main():
             # Use the ranks the player used: they may have skipped training some.
             logged = collections.defaultdict(collections.Counter)
             for h in setup_hits:
-                if h["name"] in SIM_ACTIONS:
+                if h["name"] in SIM_ACTIONS and h["name"] not in POISONS:
                     logged[SIM_ACTIONS[h["name"]]][h["spell_id"]] += 1
+            poison = collections.Counter(POISONS[h["name"]] for h in setup_hits if h["name"] in POISONS)
+            poison_opts = ""
+            if poison:
+                r = poison.most_common(1)[0][0]
+                poison_opts = f"main_hand_poison=instant_poison_{r}\noff_hand_poison=instant_poison_{r}"
             rank = {}
             for action, ids in logged.items():
                 r = rank_for(args.simc, snap, args.race, weapons, mob_level, tmp, action, ids.most_common(1)[0][0])
                 rank[action] = f",rank={r}" if r else ""
             sims = {}
             for cp in cps:
-                apl = (f"garrote{rank.get('garrote', '')}/auto_attack/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
+                apl = (f"garrote{rank.get('garrote', '')}/auto_attack/shank{rank.get('shank', '')}/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
                        f"/eviscerate{rank.get('eviscerate', '')},if=combo_points={cp}"
                        f"/backstab{rank.get('backstab', '')}/sinister_strike{rank.get('sinister_strike', '')}")
-                text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level)
+                text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level, poison_opts)
                 data, _ = run_simc(args.simc, text, tmp, f"s{setup_value}_{cp}",
                                    [f"iterations={args.iterations}", "max_time=300"])
                 sims[cp] = sim_results(data, armor_factor)
