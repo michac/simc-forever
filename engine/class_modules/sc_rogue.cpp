@@ -175,12 +175,26 @@ rogue_td_t::rogue_td_t( player_t& target, rogue_t& p ) : actor_target_data_t( &t
 {
 }
 
+// The spell rank an action's options ask for ("backstab,rank=2"), since players skip
+// ranks they don't use; without one, the highest rank the level allows.
+int option_rank( util::string_view options_str )
+{
+  for ( auto opt : util::string_split<util::string_view>( options_str, "," ) )
+  {
+    if ( util::starts_with( opt, "rank=" ) )
+      return util::to_int( opt.substr( 5 ) );
+  }
+  return RANK_MAX_USABLE;
+}
+
 template <class Base>
 struct rogue_action_t : public parse_action_effects_t<Base>
 {
   template <typename... Args>
   rogue_action_t( Args&&... args ) : ab( std::forward<Args>( args )... )
   {
+    // Read by option_rank before construction; registered so parse_options accepts it.
+    ab::add_option( opt_int( "rank", rank_option ) );
     if ( ab::data().ok() )
       p()->parse_action_effects( this );
   }
@@ -216,6 +230,8 @@ struct rogue_action_t : public parse_action_effects_t<Base>
   // TODO: Verify if we need to put the Energy refund back here
 
 protected:
+  int rank_option = 0;
+
   /// typedef for rogue_action_t<action_base_t>
   using base_t = rogue_action_t<Base>;
 
@@ -296,7 +312,7 @@ struct rogue_auto_attack_t : public auto_attack_t
 struct sinister_strike_t : public rogue_attack_t
 {
   sinister_strike_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "sinister_strike", player, player->rank.sinister_strike.find_rank()->spell() )
+    : rogue_attack_t( "sinister_strike", player, player->rank.sinister_strike.find_rank( option_rank( options_str ) )->spell() )
   {
     parse_options( options_str );
   }
@@ -305,7 +321,7 @@ struct sinister_strike_t : public rogue_attack_t
 struct backstab_t : public rogue_attack_t
 {
   backstab_t( rogue_t* player, util::string_view options_str )
-    : rogue_attack_t( "backstab", player, player->rank.backstab.find_rank()->spell() )
+    : rogue_attack_t( "backstab", player, player->rank.backstab.find_rank( option_rank( options_str ) )->spell() )
   {
     parse_options( options_str );
   }
@@ -319,7 +335,7 @@ struct backstab_t : public rogue_attack_t
 struct eviscerate_t : public rogue_combo_attack_t
 {
   eviscerate_t( rogue_t* player, util::string_view options_str )
-    : rogue_combo_attack_t( "eviscerate", player, player->rank.eviscerate.find_rank()->spell() )
+    : rogue_combo_attack_t( "eviscerate", player, player->rank.eviscerate.find_rank( option_rank( options_str ) )->spell() )
   {
     parse_options( options_str );
 
@@ -356,7 +372,7 @@ struct eviscerate_t : public rogue_combo_attack_t
 struct slice_and_dice_t : public rogue_combo_attack_t
 {
   slice_and_dice_t( rogue_t* player, util::string_view options_str )
-    : rogue_combo_attack_t( "slice_and_dice", player, player->rank.slice_and_dice.find_rank()->spell() )
+    : rogue_combo_attack_t( "slice_and_dice", player, player->rank.slice_and_dice.find_rank( option_rank( options_str ) )->spell() )
   {
     parse_options( options_str );
     harmful = false;

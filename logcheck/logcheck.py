@@ -276,6 +276,19 @@ def probe(simc, snap, race, weapons, mob_level, tmp):
     return float(ap.group(1)), 1 - float(armor.group(1)) / 100
 
 
+def rank_for(simc, snap, race, weapons, mob_level, tmp, action, spell_id):
+    """The `rank=` option that makes SimC's action use spell_id, or None."""
+    for rank in range(1, 15):
+        text = profile_text("Rank", snap, race, weapons, f"auto_attack/{action},rank={rank}/sinister_strike", 0, mob_level)
+        data, _ = run_simc(simc, text, tmp, "rank", ["iterations=1", "threads=1", "max_time=30"])
+        found = [st.get("id") for st in data["sim"]["players"][0]["stats"] if st["name"] == action]
+        if not found or not found[0]:
+            return None
+        if found[0] == spell_id:
+            return rank
+    return None
+
+
 def sim_results(data, armor_factor):
     """{action name: {result: (min, max, mean, count), "id": spell id}} for direct damage,
     before armor."""
@@ -371,9 +384,19 @@ def main():
             base_ap, armor_factor = probe(args.simc, snap, args.race, weapons, mob_level, tmp)
             gear_ap = ap_total - base_ap
             cps = sorted({h["cp"] for h in setup_hits if h["name"] in FINISHERS and h.get("cp")}) or [5]
+            # Use the ranks the player used: they may have skipped training some.
+            logged = collections.defaultdict(collections.Counter)
+            for h in setup_hits:
+                if h["name"] in SIM_ACTIONS:
+                    logged[SIM_ACTIONS[h["name"]]][h["spell_id"]] += 1
+            rank = {}
+            for action, ids in logged.items():
+                r = rank_for(args.simc, snap, args.race, weapons, mob_level, tmp, action, ids.most_common(1)[0][0])
+                rank[action] = f",rank={r}" if r else ""
             sims = {}
             for cp in cps:
-                apl = f"auto_attack/eviscerate,if=combo_points>={cp}/backstab/sinister_strike"
+                apl = (f"auto_attack/eviscerate{rank.get('eviscerate', '')},if=combo_points>={cp}"
+                       f"/backstab{rank.get('backstab', '')}/sinister_strike{rank.get('sinister_strike', '')}")
                 text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level)
                 data, _ = run_simc(args.simc, text, tmp, f"s{setup_value}_{cp}",
                                    [f"iterations={args.iterations}", "max_time=300"])
@@ -414,8 +437,7 @@ def main():
                 if not res:
                     print(f"  ---   {label:<22} n={len(values):<4} SimC didn't use it in this setup")
                 elif action["id"] != spell_id:
-                    # SimC always uses the highest rank for the level; the player may not have trained it.
-                    print(f"  ---   {label:<22} n={len(values):<4} log used spell {spell_id}, SimC uses rank {action['id']}; not compared")
+                    print(f"  ---   {label:<22} n={len(values):<4} log used spell {spell_id}, SimC has no rank of it; not compared")
                 else:
                     print(fmt(compare(values, res), label))
 
