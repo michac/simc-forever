@@ -458,6 +458,11 @@ struct rogue_melee_t : public rogue_attack_t
     school            = SCHOOL_PHYSICAL;
     weapon            = &w;
     weapon_multiplier = 1.0;
+
+    // Dual-wielded white swings miss 19% more often, as in retail's modules. The logs' white
+    // swings missed 18-20% in both hands, against 5% base less Precision's 3%.
+    if ( p->dual_wield() )
+      base_hit -= 0.19;
   }
 };
 
