@@ -17,9 +17,9 @@ stat snapshots from the same session.
 1. Splits the player's hits by weapon setup, using the attack power field the log
    writes on the player's own lines (it changes with the main-hand weapon).
 2. Finds a CombatRecorder snapshot taken while each setup was worn, and builds a SimC
-   profile from it: level, talents, both weapons, attack power, the mobs' level, the
-   spell ranks the log used (players skip training some), and Instant Poison if it
-   procced.
+   profile from it: level, talents, both weapons, attack power, agility (for crit), the
+   mobs' level, the spell ranks the log used (players skip training some), and Instant
+   Poison if it procced. It prints the character sheet's crit beside SimC's.
 3. Runs SimC once per Eviscerate combo-point count seen in the log, with real damage
    rolls (`average_range=0`).
 4. For each ability, compares the log's damage before armor and crit (the
@@ -27,13 +27,27 @@ stat snapshots from the same session.
    back out. It flags hits outside SimC's range, and an average more than 3 standard
    errors off.
 
+5. Compares rates, with the log's 95% interval, and flags those more than 3 standard
+   errors from SimC's:
+   - the hit table (miss, dodge, glancing, crit) of white swings by hand and of each
+     special, separately for each mob level with at least 50 attacks, since it depends
+     on the level difference. A special's crit is a share of its landed hits: it rolls
+     crit only after it lands.
+   - Instant Poison and Hack and Slash procs per landed weapon hit that can proc them,
+     over all mob levels.
+
 White hits aren't marked main or off hand in the log, so they're sorted by which
-hand's SimC range they fall in.
+hand's SimC range they fall in; a glancing or critical hit's logged base is the plain
+hit's, so they sort the same way. Misses carry their hand. A mob's level comes from
+the lines that describe it (spell damage and `SWING_DAMAGE_LANDED`).
 
 ## Limits
 
-- Damage only: no crit, dodge or proc rates yet, and no rotation or DPS comparison
-  (play and the sim's priority list differ).
+- No rotation or DPS comparison (play and the sim's priority list differ).
+- Parries and blocks are listed but not compared: SimC attacks from behind, and play
+  doesn't. They don't change the other rates, which sit in their own parts of the table.
+- The profile poisons both hands with the most-procced rank, so poison procs are per
+  landed hit of either hand.
 - A logged rank the module has no spell for is reported and skipped, and so is a
   finisher hit whose cast line (and so its combo points) the log doesn't show.
 - Weapon type comes from `weapons.json`, keyed by item id; add new weapons from their
