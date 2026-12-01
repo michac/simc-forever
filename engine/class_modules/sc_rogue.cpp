@@ -41,6 +41,11 @@ struct rogue_td_t : public actor_target_data_t
   // Combo points belong to the target they were generated on
   int combo_points = 0;
 
+  struct debuffs_t
+  {
+    stat_buff_t* expose_armor = nullptr;
+  } debuffs;
+
   rogue_td_t( player_t& target, rogue_t& p );
 };
 
@@ -230,11 +235,15 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t shank;
     spell_ranks_t instant_poison;
     spell_ranks_t ambush;
+    spell_ranks_t expose_armor;
   } rank;
 };
 
 rogue_td_t::rogue_td_t( player_t& target, rogue_t& p ) : actor_target_data_t( &target, &p )
 {
+  // Every rank lasts 30 s. The armor it takes off is set by each cast.
+  debuffs.expose_armor = make_buff<stat_buff_t>( *this, "expose_armor", p.rank.expose_armor.find_rank( 1 )->spell() );
+  debuffs.expose_armor->set_stat( STAT_ARMOR, 0 );
 }
 
 // The spell for a rank a profile asks for, since players skip ranks they don't use. A rank
@@ -637,6 +646,78 @@ struct shank_t : public rogue_attack_t
   }
 };
 
+// The armor the strongest Sunder Armor on the target (the raid debuff or a warrior's) takes off now.
+double sunder_armor_reduction( const player_t* target )
+{
+  double reduction = 0;
+  for ( const buff_t* b : target->buff_list )
+  {
+    auto sunder = dynamic_cast<const stat_buff_t*>( b );
+    if ( !sunder || sunder->name_str != "sunder_armor" || !sunder->check() )
+      continue;
+    for ( const auto& stat : sunder->stats )
+      if ( stat.stat == STAT_ARMOR )
+        reduction = std::max( reduction, -stat.current_value );
+  }
+  return reduction;
+}
+
+// Finisher: takes the rank's armor per combo point off the target for 30 s. 2026-12-01 -- the
+// combat log's target armor fell by exactly 5 x 90 (rank 1) and 5 x 180 (rank 2) at 5 points,
+// and came back when it ended.
+//
+// Assumed, not measured: it doesn't stack with Sunder Armor, like other debuffs of one kind. The
+// stronger counts: a cast that wouldn't beat the Sunder on the target fails, and one that does
+// adds only the difference. Checked at each cast, not when a Sunder changes later.
+struct expose_armor_t : public rogue_combo_attack_t
+{
+  expose_armor_t( rogue_t* player, util::string_view options_str )
+    : rogue_combo_attack_t( "expose_armor", player, option_rank_spell( player->rank.expose_armor, options_str ) )
+  {
+    parse_options( options_str );
+  }
+
+  double armor_reduction( int points ) const
+  {
+    return -data().effectN( 1 ).pp_combo_points() * points;
+  }
+
+  bool ready() override
+  {
+    if ( armor_reduction( p()->combo_points( target ) ) <= sunder_armor_reduction( target ) )
+      return false;
+    return rogue_combo_attack_t::ready();
+  }
+
+  void impact( action_state_t* s ) override
+  {
+    rogue_combo_attack_t::impact( s );
+
+    if ( !result_is_hit( s->result ) )
+      return;
+
+    // A new cast replaces the old one, whatever its points.
+    auto debuff = p()->get_target_data( s->target )->debuffs.expose_armor;
+    debuff->expire();
+    double extra = armor_reduction( combo_points ) - sunder_armor_reduction( s->target );
+    if ( extra <= 0 )
+      return;
+    debuff->stats.front().amount = -extra;
+    debuff->trigger();
+  }
+
+  // Improved Expose Armor (Forever): a cast at 5 points refunds 1 or 2 of them. From the spell
+  // data; not seen in a log yet.
+  void consume_resource() override
+  {
+    rogue_combo_attack_t::consume_resource();
+
+    const auto& talent = p()->talent.improved_expose_armor;
+    if ( talent.ok() && !discounted_miss() && combo_points == talent->effectN( 3 ).base_value() )
+      p()->gain_combo_points( target, as<int>( talent->effectN( 2 ).base_value() ), nullptr );
+  }
+};
+
 struct slice_and_dice_t : public rogue_combo_attack_t
 {
   slice_and_dice_t( rogue_t* player, util::string_view options_str )
@@ -780,6 +861,15 @@ void rogue_t::init_spells()
       spell_container_t().set_spell( 11290 ),
   };
 
+  rank.expose_armor = {
+      this,
+      spell_container_t().set_spell( 8647 ),
+      spell_container_t().set_spell( 8649 ),
+      spell_container_t().set_spell( 8650 ),
+      spell_container_t().set_spell( 11197 ),
+      spell_container_t().set_spell( 11198 ),
+  };
+
   rank.ambush = {
       this,
       spell_container_t().set_spell( 8676 ),
@@ -893,6 +983,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new ambush_t( this, options_str );
   if ( name == "shank" )
     return new shank_t( this, options_str );
+  if ( name == "expose_armor" )
+    return new expose_armor_t( this, options_str );
 
   return parse_player_effects_t::create_action( name, options_str );
 }

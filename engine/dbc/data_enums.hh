@@ -1671,7 +1671,7 @@ enum effect_subtype_t : unsigned {
   A_MOD_PCT_PVP_MULTIPLIER = 647,
   A_MOD_FLAT_LABEL_PVP_MULTIPLIER = 648,
   A_MOD_PCT_LABEL_PVP_MULTIPLIER = 649,
-  A_MOD_ARMOR = 674, // assumed to be armor and 465 is bonus armor, but confirm when its live
+  A_MOD_ARMOR = 674, // armor: Expose Armor's lowers the target's armor in the combat log by exactly its amount. 465 is assumed to be bonus armor
   A_MAX
 };
 
