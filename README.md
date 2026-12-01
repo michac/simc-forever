@@ -1,4 +1,10 @@
 # [SimulationCraft](https://www.simulationcraft.org/) [![CI](https://github.com/simulationcraft/simc-forever/workflows/CI/badge.svg)](https://github.com/simulationcraft/simc-forever/actions?query=workflow%3ACI)
+
+> [!WARNING]
+> **Unofficial fork.** This is a personal, experimental fork of [simulationcraft/simc-forever](https://github.com/simulationcraft/simc-forever).
+> Changes here are largely written by AI (Claude) from the fork owner's own combat logs, and are not reviewed or endorsed by the SimulationCraft team.
+> Don't report problems with this fork to SimulationCraft. It may be abandoned at any time; for the real thing, use the upstream repository.
+
 ## Overview
 
 SimulationCraft is a tool to explore combat mechanics in the popular MMO RPG World of Warcraft (tm).
