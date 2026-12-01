@@ -12,6 +12,7 @@ See logcheck/README.md.
 """
 
 import argparse
+import bisect
 import collections
 import csv
 import datetime as dt
@@ -32,6 +33,8 @@ SIM_ACTIONS = {
     "Backstab": "backstab",
 }
 FINISHERS = {"Eviscerate"}
+SNAPSHOT_WINDOW = 5              # seconds from a snapshot to the log line it describes
+FINISHER_TICK_WINDOW = 22         # seconds; longer than any bleed a finisher applies
 OFF_HAND_SHEET_FACTOR = 0.5   # the character sheet halves off-hand damage (checked with Black Menace)
 
 
@@ -147,11 +150,11 @@ def read_log(path, player):
             if event == "SPELL_CAST_SUCCESS":
                 power = fields[info + 11].split("|")
                 cp = int(power[1]) if len(power) > 1 else 0
-                casts.append({"t": t, "name": fields[10], "setup": setup, "cp": cp})
+                casts.append({"t": t, "name": fields[10], "target": fields[5], "setup": setup, "cp": cp})
             elif event in ("SPELL_DAMAGE", "SWING_DAMAGE", "SPELL_PERIODIC_DAMAGE"):
                 d = info + 19
                 hits.append({
-                    "t": t, "setup": setup,
+                    "t": t, "setup": setup, "target": fields[5],
                     "name": "melee" if event == "SWING_DAMAGE" else fields[10],
                     "spell_id": None if event == "SWING_DAMAGE" else int(fields[9]),
                     "tick": event == "SPELL_PERIODIC_DAMAGE",
@@ -161,37 +164,62 @@ def read_log(path, player):
                     # On spell damage the advanced block describes the target.
                     "mob_level": int(fields[info + 18]) if event != "SWING_DAMAGE" else None,
                 })
-    # A finisher's damage gets the combo points of its cast (same spell, within 1 s before).
+    # A finisher's damage gets the combo points of its cast: the last cast of the same
+    # spell on the same target, within 1 s before a hit or the longest bleed before a tick.
     for h in hits:
         if h["name"] in FINISHERS:
-            prior = [c for c in casts if c["name"] == h["name"] and dt.timedelta(0) <= h["t"] - c["t"] <= dt.timedelta(seconds=1)]
+            window = dt.timedelta(seconds=FINISHER_TICK_WINDOW if h["tick"] else 1)
+            prior = [c for c in casts if c["name"] == h["name"] and c["target"] == h["target"]
+                     and dt.timedelta(0) <= h["t"] - c["t"] <= window]
             h["cp"] = prior[-1]["cp"] if prior else None
     return casts, hits, player_lines
 
 
 # --- Setups --------------------------------------------------------------------------
 
+def attack_power(snap):
+    return snap["apBase"] + snap["apPos"] - snap["apNeg"]
+
+
 def snapshot_for_setups(snapshots, player_lines):
-    """Maps each logged setup value to the latest snapshot taken while it was worn:
-    the first player line within 2 minutes after the snapshot says which setup that was."""
+    """Maps each logged setup value to the latest snapshot of that setup: one the log's
+    next player line follows within a few seconds, so nothing (a buff, a gear swap)
+    can have changed in between. CombatRecorder snapshots as each fight starts, so most
+    setups get one."""
     found = {}
+    times = [lt for lt, _ in player_lines]
     for snap in snapshots:
-        t = dt.datetime.strptime(snap["when"], "%Y-%m-%d %H:%M:%S")
-        after = [v for (lt, v) in player_lines if t <= lt <= t + dt.timedelta(minutes=2)]
-        if after:
-            found[after[0]] = snap
+        if not snap.get("mainHand"):      # early snapshots didn't record gear
+            continue
+        # `when` is truncated to the second: lines in that second may predate the snapshot.
+        t = dt.datetime.strptime(snap["when"], "%Y-%m-%d %H:%M:%S") + dt.timedelta(seconds=1)
+        i = bisect.bisect_left(times, t)
+        if i < len(times) and times[i] - t <= dt.timedelta(seconds=SNAPSHOT_WINDOW):
+            found[player_lines[i][1]] = snap
     return found
 
 
-def weapon_option(snap, slot, weapons):
+def weapon_speeds(snapshots):
+    """Each weapon's base speed: the slowest the snapshots recorded it at, since a haste
+    buff still running when a snapshot was taken (Slice and Dice) only makes it faster."""
+    speeds = {}
+    for snap in snapshots:
+        for slot in ("mainHand", "offHand"):
+            item, speed = snap.get(slot), snap.get("mhSpeed" if slot == "mainHand" else "ohSpeed")
+            if item and speed:
+                speeds[item] = max(speeds.get(item, 0), speed)
+    return speeds
+
+
+def weapon_option(snap, slot, weapons, speeds):
     item = snap["mainHand" if slot == "mh" else "offHand"]
     if not item:
         return None
     spec = weapons.get(str(item))
     if not spec:
-        raise SystemExit(f"item {item} isn't in logcheck/weapons.json; add its type and speed from the tooltip")
-    kind, speed = spec["type"], spec["speed"]
-    ap = snap["apBase"] + snap["apPos"] - snap["apNeg"]
+        raise SystemExit(f"item {item} isn't in logcheck/weapons.json; add its SimC weapon type (sword, dagger, axe, ...)")
+    kind, speed = spec["type"], spec.get("speed", speeds[item])
+    ap = attack_power(snap)
     lo, hi = snap[slot + "Min"], snap[slot + "Max"]
     if slot == "oh":
         lo, hi = lo / OFF_HAND_SHEET_FACTOR, hi / OFF_HAND_SHEET_FACTOR
@@ -202,12 +230,13 @@ def weapon_option(snap, slot, weapons):
 # --- SimC ----------------------------------------------------------------------------
 
 def profile_text(name, snap, race, weapons, apl, gear_ap, mob_level, extra=""):
+    weapons, speeds = weapons
     lines = [
         f'rogue="{name}"', f"level={snap['level']}", f"race={race}", "spec=unknown",
         f"talents={snap['talents']}",
-        f"main_hand=mh,weapon={weapon_option(snap, 'mh', weapons)}",
+        f"main_hand=mh,weapon={weapon_option(snap, 'mh', weapons, speeds)}",
     ]
-    oh = weapon_option(snap, "oh", weapons)
+    oh = weapon_option(snap, "oh", weapons, speeds)
     if oh:
         lines.append(f"off_hand=oh,weapon={oh}")
     lines += [
@@ -313,8 +342,8 @@ def main():
     ap.add_argument("--keep", help="write SimC profiles and output here instead of a temp dir")
     args = ap.parse_args()
 
-    weapons = json.loads(pathlib.Path(args.weapons).read_text())
     snapshots, _profiles = load_recorder(args.recorder, args.player)
+    weapons = (json.loads(pathlib.Path(args.weapons).read_text()), weapon_speeds(snapshots))
     casts, hits, player_lines = read_log(args.log, args.player)
     setups = snapshot_for_setups(snapshots, player_lines)
 
@@ -332,7 +361,7 @@ def main():
             if not snap:
                 print(f"\nSetup {setup_value} ({len(setup_hits)} hits): no stat snapshot taken while it was worn; skipped")
                 continue
-            ap_total = snap["apBase"] + snap["apPos"] - snap["apNeg"]
+            ap_total = attack_power(snap)
             levels = collections.Counter(h["mob_level"] for h in setup_hits if h["mob_level"])
             mob_level = levels.most_common(1)[0][0] if levels else snap["level"]
             print(f"\nSetup {setup_value}: main hand {snap['mainHand']}, off hand {snap['offHand']}, "
@@ -358,7 +387,7 @@ def main():
                     continue
                 for hand in ("main_hand", "off_hand"):
                     r = plain.get(hand, {}).get("hit")
-                    if r and r[0] <= h["base"] <= r[1]:
+                    if r and math.floor(r[0]) <= h["base"] <= math.ceil(r[1]):
                         swings[hand].append(h["base"])
                         break
                 else:

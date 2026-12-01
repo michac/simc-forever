@@ -1,5 +1,6 @@
 {
-  "274603": {"name": "Dreadfrost Saber", "type": "sword", "speed": 2.40},
-  "6831": {"name": "Black Menace", "type": "dagger", "speed": 1.50},
-  "7682": {"name": "(off-hand dagger)", "type": "dagger", "speed": 1.70}
+  "6831": {"name": "Black Menace", "type": "dagger"},
+  "7682": {"type": "dagger"},
+  "274598": {"type": "axe"},
+  "274603": {"name": "Dreadfrost Saber", "type": "sword"}
 }
