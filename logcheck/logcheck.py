@@ -408,7 +408,7 @@ def main():
             poison_opts = ""
             if poison:
                 r = poison.most_common(1)[0][0]
-                poison_opts = f"main_hand_poison=instant_poison_{r}\noff_hand_poison=instant_poison_{r}"
+                poison_opts = f"rogue.main_hand_poison=instant_poison_{r}\nrogue.off_hand_poison=instant_poison_{r}"
             rank = {}
             for action, ids in logged.items():
                 r = rank_for(args.simc, snap, args.race, weapons, mob_level, tmp, action, ids.most_common(1)[0][0])
