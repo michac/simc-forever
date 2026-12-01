@@ -190,6 +190,7 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t garrote;
     spell_ranks_t shank;
     spell_ranks_t instant_poison;
+    spell_ranks_t ambush;
   } rank;
 };
 
@@ -455,6 +456,23 @@ struct backstab_t : public rogue_attack_t
   }
 };
 
+// Opener: stealthed, behind, dagger in the main hand. 250% of (normalized weapon damage +
+// a flat bonus); the tooltip's "plus 125" for rank 3 is its 50 × 250%.
+struct ambush_t : public rogue_attack_t
+{
+  ambush_t( rogue_t* player, util::string_view options_str )
+    : rogue_attack_t( "ambush", player, player->rank.ambush.find_rank( option_rank( options_str ) )->spell() )
+  {
+    parse_options( options_str );
+  }
+
+  bool ready() override
+  {
+    return p()->buff.stealth->check() && player->position() == POSITION_BACK &&
+           player->equipped_weapons[ SLOT_MAIN_HAND ].type == WEAPON_DAGGER && rogue_attack_t::ready();
+  }
+};
+
 struct eviscerate_t : public rogue_combo_attack_t
 {
   eviscerate_t( rogue_t* player, util::string_view options_str )
@@ -704,6 +722,16 @@ void rogue_t::init_spells()
       spell_container_t().set_spell( 11290 ),
   };
 
+  rank.ambush = {
+      this,
+      spell_container_t().set_spell( 8676 ),
+      spell_container_t().set_spell( 8724 ),
+      spell_container_t().set_spell( 8725 ),
+      spell_container_t().set_spell( 11267 ),
+      spell_container_t().set_spell( 11268 ),
+      spell_container_t().set_spell( 11269 ),
+  };
+
   rank.shank = { this, spell_container_t().set_spell( 1329283 ), spell_container_t().set_spell( 1329549 ) };
 
   rank.instant_poison = {
@@ -803,6 +831,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new rupture_t( this, options_str );
   if ( name == "garrote" )
     return new garrote_t( this, options_str );
+  if ( name == "ambush" )
+    return new ambush_t( this, options_str );
   if ( name == "shank" )
     return new shank_t( this, options_str );
 

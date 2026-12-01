@@ -34,6 +34,7 @@ SIM_ACTIONS = {
     "Rupture": "rupture",
     "Garrote": "garrote",
     "Shank": "shank",
+    "Ambush": "ambush",
 }
 # Poisons are weapon options, not actions: log name -> rank.
 POISONS = {"Instant Poison": 1, "Instant Poison II": 2, "Instant Poison III": 3,
@@ -412,9 +413,11 @@ def main():
             for action, ids in logged.items():
                 r = rank_for(args.simc, snap, args.race, weapons, mob_level, tmp, action, ids.most_common(1)[0][0])
                 rank[action] = f",rank={r}" if r else ""
+            # One opener per fight: the one this setup used.
+            opener = "ambush" if any(h["name"] == "Ambush" for h in setup_hits) else "garrote"
             sims = {}
             for cp in cps:
-                apl = (f"garrote{rank.get('garrote', '')}/auto_attack/shank{rank.get('shank', '')}/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
+                apl = (f"{opener}{rank.get(opener, '')}/auto_attack/shank{rank.get('shank', '')}/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
                        f"/eviscerate{rank.get('eviscerate', '')},if=combo_points={cp}"
                        f"/backstab{rank.get('backstab', '')}/sinister_strike{rank.get('sinister_strike', '')}")
                 text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level, poison_opts)
