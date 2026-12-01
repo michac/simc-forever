@@ -85,9 +85,16 @@ bag4=,id=918
 
 # How Betty plays: Garrote (Cheap Shot sometimes), Sinister Strike to 5 points, Eviscerate,
 # and an early Eviscerate when the mob is about to die. Shank whenever it is ready. Riposte
-# and Blade Flurry are in her logs but not in the module. Instant Poison III on both
-# weapons (the export leaves out temporary enchants). She solos mobs a few levels
-# below her, so compare with her logs using optimal_raid=0 target_level=40.
+# is in her logs but not in the module. Blade Flurry and Adrenaline Rush are left out: every
+# simulated fight starts with them ready, and she uses them a couple of times a session.
+# Instant Poison III on both weapons (the export leaves out temporary enchants). She solos
+# mobs a few levels below her, so compare with her logs using optimal_raid=0 target_level=40.
+#
+# For fights of a minute or more, a second Garrote after Vanish adds about 3% at 60 s: hold
+# Sinister Strike once the first Garrote ends, and Vanish at full energy. Before
+# sinister_strike, add
+#   actions+=/vanish,if=energy>=energy.max&!dot.garrote.ticking
+# and give sinister_strike ",if=cooldown.vanish.remains>0|dot.garrote.ticking".
 actions=garrote
 actions+=/auto_attack
 actions+=/shank

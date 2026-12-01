@@ -244,6 +244,7 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t ambush;
     spell_ranks_t expose_armor;
     spell_ranks_t cheap_shot;
+    spell_ranks_t vanish;
   } rank;
 };
 
@@ -331,7 +332,7 @@ struct rogue_action_t : public parse_action_effects_t<Base>
   }
 
   // Abilities break stealth unless their spell says otherwise, and any ability uses up Poised
-  // (even Pick Pocket and Distract in the logs).
+  // (even Pick Pocket and Distract in the logs). Some, like Vanish, also stop auto attacks.
   void execute() override
   {
     ab::execute();
@@ -340,6 +341,8 @@ struct rogue_action_t : public parse_action_effects_t<Base>
       p()->buff.stealth->expire();
     if ( !this->background )
       p()->buff.poised->expire();
+    if ( this->data().flags( SX_CANCEL_AUTO_ATTACK ) )
+      this->player->cancel_auto_attacks();
   }
 
   // Hack and Slash gives each weapon type its own bonus. Dagger and fist: crit.
@@ -724,6 +727,32 @@ struct blade_flurry_attack_t : public rogue_attack_t
   }
 };
 
+// Vanish ==================================================================
+
+// Back into stealth mid-fight, so a long fight can open a second time. The rotation's
+// auto_attack line restarts the swings, breaking stealth, so list the opener before it. Poised
+// comes back too when energy is full. 2026-12-01 -- Betty vanished at 100/100 energy, got Poised
+// 0.5 s later, and the Garrote after it cost 30. Whether Poised also comes when energy fills up
+// later, while still stealthed, is untested.
+struct vanish_t : public rogue_spell_t
+{
+  vanish_t( rogue_t* player, util::string_view options_str )
+    : rogue_spell_t( "vanish", player, option_rank_spell( player->rank.vanish, options_str ) )
+  {
+    parse_options( options_str );
+    harmful = false;
+  }
+
+  void execute() override
+  {
+    rogue_spell_t::execute();
+
+    p()->buff.stealth->trigger();
+    if ( player->resources.current[ RESOURCE_ENERGY ] >= player->resources.max[ RESOURCE_ENERGY ] )
+      p()->buff.poised->trigger();
+  }
+};
+
 // Adrenaline Rush =========================================================
 
 // 15 s of doubled energy regeneration (the buff's aura).
@@ -878,8 +907,9 @@ void rogue_t::create_buffs()
 
   parse_effects( buff.slice_and_dice );
 
-  // Every fight starts in stealth; most abilities break it.
-  buff.stealth = make_buff( this, "stealth", spell.stealth );
+  // Every fight starts in stealth; most abilities break it. Vanish brings it back, so the buff
+  // mustn't copy the Stealth ability's cooldown.
+  buff.stealth = make_buff( this, "stealth", spell.stealth )->set_cooldown( 0_ms );
   register_precombat_begin( buff.stealth );
 
   // Out of combat at full energy, so every fight starts with it.
@@ -986,6 +1016,8 @@ void rogue_t::init_spells()
   };
 
   rank.cheap_shot = { this, spell_container_t().set_spell( 1833 ) };
+
+  rank.vanish = { this, spell_container_t().set_spell( 1856 ), spell_container_t().set_spell( 1857 ) };
 
   rank.shank = { this, spell_container_t().set_spell( 1329283 ), spell_container_t().set_spell( 1329549 ) };
 
@@ -1100,6 +1132,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new blade_flurry_t( this, options_str );
   if ( name == "adrenaline_rush" )
     return new adrenaline_rush_t( this, options_str );
+  if ( name == "vanish" )
+    return new vanish_t( this, options_str );
 
   return parse_player_effects_t::create_action( name, options_str );
 }
