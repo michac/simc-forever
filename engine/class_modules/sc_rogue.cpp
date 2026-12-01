@@ -25,8 +25,10 @@ static constexpr double FINISHER_AP_COEFF = 0.03;
 static constexpr double RUPTURE_DURATION_PER_CP       = 2.0;
 static constexpr double SLICE_AND_DICE_DURATION_PER_CP = 3.0;
 
-// Share of the energy still spent when an ability flagged "Discount Power On Miss" misses
-// (finishers, Garrote, Ambush). TOCHECK: not measured; see issues/000-unknowns.md.
+// Share of the energy still spent when an ability flagged "Discount Power On Miss" misses,
+// is dodged or parried. Betty's logs: missed Sinister Strikes cost 9 ± 1 of 40, missed
+// Eviscerates 5 ± 2 of 20. Riposte has no flag, and its misses cost the full 10. Openers
+// are untested; see issues/000-unknowns.md.
 static constexpr double MISSED_ATTACK_COST = 0.2;
 
 // Instant Poison hits harder than its spell data. 2026-12-01 -- rank 3 (33, 24% spread)
