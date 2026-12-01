@@ -168,6 +168,7 @@ struct rogue_t final : public parse_player_effects_t
     spell_ranks_t backstab;
     spell_ranks_t eviscerate;
     spell_ranks_t slice_and_dice;
+    spell_ranks_t rupture;
   } rank;
 };
 
@@ -225,6 +226,22 @@ struct rogue_action_t : public parse_action_effects_t<Base>
       return make_fn_expr( name, [ this ]() { return this->p()->combo_points( this->target ); } );
 
     return ab::create_expression( name );
+  }
+
+  // Forever truncates periodic damage. SimC rounds it up or down at random in proportion
+  // to the fraction: 21 five-point Rupture ticks worth 25.71 all landed as 25.
+  double calculate_tick_amount( action_state_t* s, double dot_multiplier ) const override
+  {
+    double amount = this->base_ta( s ) + this->bonus_ta( s );
+    amount += s->composite_spell_power() * this->spell_tick_power_coefficient( s );
+    amount += s->composite_attack_power() * this->attack_tick_power_coefficient( s );
+    if ( amount == 0 )
+      return 0;
+    amount *= s->composite_ta_multiplier() * s->composite_rolling_ta_multiplier();
+
+    s->result_raw   = std::floor( amount );
+    s->result_total = s->result_raw * dot_multiplier;
+    return this->calculate_crit_damage_bonus( s );
   }
 
   // TODO: Verify if we need to put the Energy refund back here
@@ -369,6 +386,34 @@ struct eviscerate_t : public rogue_combo_attack_t
   }
 };
 
+// Forever: ticks every 2 s for 6 s + 2 s per combo point. Each tick is base + per point x
+// points + 3% of attack power. Bleed: no armor. Measured on rank 2 at levels 40-42.
+struct rupture_t : public rogue_combo_attack_t
+{
+  rupture_t( rogue_t* player, util::string_view options_str )
+    : rogue_combo_attack_t( "rupture", player, player->rank.rupture.find_rank( option_rank( options_str ) )->spell() )
+  {
+    parse_options( options_str );
+
+    spell_power_mod.tick = 0.0;
+  }
+
+  double base_ta( const action_state_t* s ) const override
+  {
+    return rogue_combo_attack_t::base_ta( s ) + combo_points * data().effectN( 1 ).pp_combo_points();
+  }
+
+  double attack_tick_power_coefficient( const action_state_t* ) const override
+  {
+    return 0.03;
+  }
+
+  timespan_t composite_dot_duration( const action_state_t* ) const override
+  {
+    return timespan_t::from_seconds( 6 + 2 * combo_points );
+  }
+};
+
 struct slice_and_dice_t : public rogue_combo_attack_t
 {
   slice_and_dice_t( rogue_t* player, util::string_view options_str )
@@ -469,6 +514,16 @@ void rogue_t::init_spells()
 
   rank.slice_and_dice = { this, spell_container_t().set_spell( 5171 ), spell_container_t().set_spell( 6774 ) };
 
+  rank.rupture = {
+      this,
+      spell_container_t().set_spell( 1943 ),
+      spell_container_t().set_spell( 8639 ),
+      spell_container_t().set_spell( 8640 ),
+      spell_container_t().set_spell( 11273 ),
+      spell_container_t().set_spell( 11274 ),
+      spell_container_t().set_spell( 11275 ),
+  };
+
   parse_all_class_passives();
   parse_all_passive_talents();
 
@@ -552,6 +607,8 @@ action_t* rogue_t::create_action( util::string_view name, util::string_view opti
     return new eviscerate_t( this, options_str );
   if ( name == "slice_and_dice" )
     return new slice_and_dice_t( this, options_str );
+  if ( name == "rupture" )
+    return new rupture_t( this, options_str );
 
   return parse_player_effects_t::create_action( name, options_str );
 }

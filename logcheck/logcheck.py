@@ -31,8 +31,9 @@ SIM_ACTIONS = {
     "Sinister Strike": "sinister_strike",
     "Eviscerate": "eviscerate",
     "Backstab": "backstab",
+    "Rupture": "rupture",
 }
-FINISHERS = {"Eviscerate"}
+FINISHERS = {"Eviscerate", "Rupture"}
 SNAPSHOT_WINDOW = 5              # seconds from a snapshot to the log line it describes
 FINISHER_TICK_WINDOW = 22         # seconds; longer than any bleed a finisher applies
 OFF_HAND_SHEET_FACTOR = 0.5   # the character sheet halves off-hand damage (checked with Black Menace)
@@ -290,8 +291,9 @@ def rank_for(simc, snap, race, weapons, mob_level, tmp, action, spell_id):
 
 
 def sim_results(data, armor_factor):
-    """{action name: {result: (min, max, mean, count), "id": spell id}} for direct damage,
-    before armor."""
+    """{action name: {result: (min, max, mean, count), "id": spell id}}, before armor.
+    Direct results are keyed "hit", "crit", ...; periodic ones "tick_hit", ... (bleeds
+    ignore armor, so those are left alone)."""
     out = {}
 
     def walk(stats):
@@ -302,6 +304,10 @@ def sim_results(data, armor_factor):
                 if a.get("max"):
                     res[kind] = (a["min"] / armor_factor, a["max"] / armor_factor,
                                  a["mean"] / armor_factor, v.get("count", {}).get("sum", 0))
+            for kind, v in s.get("tick_results", {}).items():
+                a = v.get("actual_amount", {})
+                if a.get("max"):
+                    res["tick_" + kind] = (a["min"], a["max"], a["mean"], v.get("count", {}).get("sum", 0))
             if res:
                 res["id"] = s.get("id")
                 out[s["name"]] = res
@@ -395,7 +401,8 @@ def main():
                 rank[action] = f",rank={r}" if r else ""
             sims = {}
             for cp in cps:
-                apl = (f"auto_attack/eviscerate{rank.get('eviscerate', '')},if=combo_points>={cp}"
+                apl = (f"auto_attack/rupture{rank.get('rupture', '')},if=combo_points={cp}&!dot.rupture.ticking"
+                       f"/eviscerate{rank.get('eviscerate', '')},if=combo_points={cp}"
                        f"/backstab{rank.get('backstab', '')}/sinister_strike{rank.get('sinister_strike', '')}")
                 text = profile_text(args.player, snap, args.race, weapons, apl, gear_ap, mob_level)
                 data, _ = run_simc(args.simc, text, tmp, f"s{setup_value}_{cp}",
@@ -428,12 +435,12 @@ def main():
                 if h["name"] not in SIM_ACTIONS:
                     not_simmed[h["name"]] += 1
                     continue
-                key = (h["name"], h["spell_id"], h.get("cp") if h["name"] in FINISHERS else None)
+                key = (h["name"], h["spell_id"], h.get("cp") if h["name"] in FINISHERS else None, h["tick"])
                 groups[key].append(h["base"])
-            for (name, spell_id, cp), values in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][2] or 0)):
+            for (name, spell_id, cp, tick), values in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][2] or 0)):
                 action = sims.get(cp or cps[0], {}).get(SIM_ACTIONS[name], {})
-                res = action.get("hit")
-                label = f"{name}" + (f" {cp} CP" if cp else "")
+                res = action.get("tick_hit" if tick else "hit")
+                label = f"{name}" + (" tick" if tick else "") + (f" {cp} CP" if cp else "")
                 if not res:
                     print(f"  ---   {label:<22} n={len(values):<4} SimC didn't use it in this setup")
                 elif action["id"] != spell_id:

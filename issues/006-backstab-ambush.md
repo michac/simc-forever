@@ -6,7 +6,7 @@ client data).
 
 **Needs:** a log with a dagger (Black Menace: 31–58, speed 1.50) in the main hand: Backstab from
 behind, Ambush from stealth, and a few Sinister Strikes for the dagger's
-normalization (1.8, see 001).
+normalization (1.8).
 
 So far: `WoWCombatLog-120126_112217.txt` has 2 Ambushes (rank 3, 350 and 373 before
 armor) and 1 Backstab (rank 2, 146, inside SimC's 142–181 with `backstab,rank=2`).
