@@ -59,21 +59,21 @@ struct weapon_t
   }
 
   /**
-   * Normalized weapon speed for weapon damage calculations
+   * Normalized weapon speed for weapon damage calculations (Forever's values)
    *
-   * * WEAPON_SMALL: 1.7s
-   * * WEAPON_1H: 2.4s
-   * * WEAPON_2h: 3.3s
-   * * WEAPON_RANGED: 2.8s
+   * * WEAPON_SMALL: 1.8s
+   * * WEAPON_1H: 2.6s
+   * * WEAPON_2h: 3.6s
+   * * WEAPON_RANGED: 3.0s
    */
   timespan_t get_normalized_speed()
   {
     weapon_e g = group();
 
-    if ( g == WEAPON_SMALL  ) return timespan_t::from_seconds( 1.7 );
-    if ( g == WEAPON_1H     ) return timespan_t::from_seconds( 2.4 );
-    if ( g == WEAPON_2H     ) return timespan_t::from_seconds( 3.3 );
-    if ( g == WEAPON_RANGED ) return timespan_t::from_seconds( 2.8 );
+    if ( g == WEAPON_SMALL  ) return timespan_t::from_seconds( 1.8 );
+    if ( g == WEAPON_1H     ) return timespan_t::from_seconds( 2.6 );
+    if ( g == WEAPON_2H     ) return timespan_t::from_seconds( 3.6 );
+    if ( g == WEAPON_RANGED ) return timespan_t::from_seconds( 3.0 );
 
     assert( false );
     return timespan_t::zero();
