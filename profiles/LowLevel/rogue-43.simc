@@ -1,0 +1,97 @@
+# Betty Half - 2026-12-01 13:34 - US
+# SimC Addon 12.1.5-05
+# WoW 1.60.1.71139, TOC 16001
+# Requires SimulationCraft 1000-01 or newer
+
+rogue="Betty Half"
+level=43
+race=human
+region=us
+role=
+professions=leatherworking=150/skinning=225
+spec=unknown
+
+talents=CAdBfBw6kaEYM3VLTSibWa4K4OAAegZcCzwMzYGAAMMA
+
+# Primary Talents
+# talents=CAdBfBw6kaEYM3VLTSibWa4K4OAAegZcCzwMzYGAAMMA
+
+legacy_talents=136867:3
+
+# Defender's Leather Helm (30)
+head=,id=252455
+# Explorers' League Commendation (40)
+neck=,id=7746
+# Rune-Etched Epaulets (41)
+shoulder=,id=279879
+# Yeti Fur Cloak (34)
+back=,id=2805
+# Tunic of Westfall (24)
+chest=,id=2041,enchant_id=8481
+# Red Linen Shirt (10)
+shirt=,id=2575
+# Branded Leather Bracers (42)
+wrist=,id=19508,content_tuning=5247
+# Cartilage Shapers (33)
+hands=,id=273054,content_tuning=4512
+# Blackened Defias Belt (22)
+waist=,id=10403,content_tuning=5240
+# Triprunner Dungarees (37)
+legs=,id=9624
+# Gray Leather Boots (20)
+feet=,id=2315,enchant_id=15
+# Knucklebound Thimble (38)
+finger1=,id=276899
+# Seal of Wrynn (31)
+finger2=,id=2933
+# Satchel of Potions (33)
+trinket1=,id=280766
+# Dreadfrost Saber (40)
+main_hand=,id=274603,content_tuning=4522
+# Black Menace (44)
+off_hand=,id=6831
+# Bladewhisper's Namesake (42)
+ranged=,id=287072
+
+bag1=,id=2082
+bag2=,id=221498
+bag3=,id=3352
+bag4=,id=918
+
+### Additional Character Info
+#
+# character_stats=health:1955/power_type:3/mana:0/rage:0/focus:0/energy:100/strength:79/agility:153/stamina:133/intellect:33/spirit:64
+# character_stats_base=strength:58/agility:90/stamina:55/intellect:29/spirit:39
+# character_stats_bonus=strength:21/agility:63/stamina:78/intellect:4/spirit:25
+# character_stats_gear=agility:63/attack_power:38/attack_power_vs_humanoid:8/damage_per_second:78.60/defense_skill_rating:4/health_regen:9/intellect:4/skinning:4/spirit:20/stamina:75/strength:21/armor:669
+# attack_power=melee:298:38:0/ranged:329:38:0
+# spell_power=holy:0/fire:0/nature:0/frost:0/shadow:0/arcane:0
+# spell_stats=healing:0/penetration:0
+# regen=health:18.07:0/health_from_spirit:21.69:0/mana:0:0/mana_from_spirit:14.25:0/mana_power:0.00:0.00/rage_power:-12.50:0.00/focus_power:10.00:10.00/energy_power:10.00:10.00
+# crit=melee:9.81/ranged:8.21/spell:6
+# hit=melee_rating_bonus:0/melee_modifier:3/ranged_rating_bonus:0/ranged_modifier:0/spell_rating_bonus:0/spell_modifier:3
+# haste=melee:0/ranged:0/ranged_ammo:0/spell:0
+# combat_modifiers=expertise:0/expertise_offhand:0/expertise_ranged:0/armor_penetration:0/mastery:0
+# combat_ratings=
+# defense=armor_base:74/armor_effective:999/armor:999/armor_bonus:925/defense_skill:210/defense_modifier:4/dodge:15.66/parry:10.96/block:0/block_value:2
+# resistances=holy:0/fire:0/nature:0/frost:0/shadow:0/arcane:0
+# weapon_damage=mainhand:103.60:143.60:2.40/offhand:33.50:47:1.50/pos_buff:0/neg_buff:0/percent:1/ranged:86.05:114.05:2.10/ranged_pos_buff:0/ranged_neg_buff:0/ranged_percent:1
+#
+# skills=38:1:0:1/39:1:0:1/40:195:0:215/43:214:0:215/44:211:0:215/95:210:4:215/98:300:0:300/129:150:0:150/162:63:0:215/165:150:0:150/173:205:0:215/176:174:0:215/185:134:0:150/253:1:0:1/356:120:0:150/393:225:4:225/414:1:0:1/415:1:0:1/633:152:0:215/762:75:0:75/2939:134:0:150/2942:150:0:150/2943:120:0:150/2945:150:0:150/2947:225:0:225/2988:195:0:215
+#
+# buffs=429959:3/1328826:1
+
+# Checksum: 105f94c
+
+# How Betty plays: Garrote (Cheap Shot sometimes), Sinister Strike to 5 points, Eviscerate,
+# and an early Eviscerate when the mob is about to die. Shank whenever it is ready. Riposte
+# and Blade Flurry are in her logs but not in the module. Instant Poison III on both
+# weapons (the export leaves out temporary enchants). She solos mobs a few levels
+# below her, so compare with her logs using optimal_raid=0 target_level=40.
+actions=garrote
+actions+=/auto_attack
+actions+=/shank
+actions+=/eviscerate,if=combo_points=5|target.time_to_die<3
+actions+=/sinister_strike
+rogue.main_hand_poison=instant_poison_3
+rogue.off_hand_poison=instant_poison_3
