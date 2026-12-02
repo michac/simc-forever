@@ -47,7 +47,12 @@ the lines that describe it (spell damage and `SWING_DAMAGE_LANDED`).
 - Parries and blocks are listed but not compared: SimC attacks from behind, and play
   doesn't. They don't change the other rates, which sit in their own parts of the table.
 - The profile poisons both hands with the most-procced rank, so poison procs are per
-  landed hit of either hand.
+  landed hit of either hand, over the whole setup: a poison that ran out partway reads
+  low.
+- A setup is one value of the logged attack power field, which most buffs don't move
+  (strength ran 67–105 in one setup on 2026-12-02: a group member's buffs, a mob's
+  debuff). Hits under more or less attack power than the chosen snapshot land 1–2
+  outside SimC's range, or nudge an average past 3 standard errors.
 - A logged rank the module has no spell for is reported and skipped, and so is a
   finisher hit whose cast line (and so its combo points) the log doesn't show.
 - Weapon type comes from `weapons.json`, keyed by item id; add new weapons from their
